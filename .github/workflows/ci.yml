@@ -1,0 +1,23 @@
+name: ci
+
+# Calls SoulCraft-Org/git-crafter ci-standard workflow on GitHub-hosted runners,
+# pinned by full commit SHA and updated weekly by Dependabot.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: SoulCraft-Org/git-crafter/.github/workflows/ci-standard.yml@6ad6259ac745e3ca4ac3be70177bc7a9a2e719ae # v7.2.0
+    with:
+      node-version: "26"
+      short: node --test "test/**/*.test.ts"
+      standard: npm run typecheck && npm test

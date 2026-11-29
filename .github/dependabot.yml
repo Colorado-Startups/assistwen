@@ -1,0 +1,24 @@
+# Weekly version updates, one grouped pull request per ecosystem (Git Crafter standard).
+# A 14-day cooldown holds back releases before Dependabot bumps dependencies.
+# Security updates ignore the cooldown.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      npm:
+        patterns: ["*"]
