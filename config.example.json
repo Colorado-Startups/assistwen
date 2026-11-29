@@ -1,0 +1,44 @@
+{
+  "publicAddress": "alias@example.com",
+  "protectedLogins": [
+    "login@example.com"
+  ],
+  "ownAddresses": [
+    "alias@example.com",
+    "login@example.com",
+    "legacy@example.com"
+  ],
+  "blockedAddresses": [
+    "lookalike@example.com"
+  ],
+  "imapAccounts": [
+    {
+      "id": "primary",
+      "login": "login@example.com",
+      "host": "imap.mail.me.com",
+      "keychainService": "mailhub-primary",
+      "mailboxes": [
+        "INBOX",
+        "Sent Messages",
+        "Archive"
+      ]
+    },
+    {
+      "id": "legacy",
+      "login": "legacy@example.com",
+      "host": "imap.gmail.com",
+      "keychainService": "mailhub-legacy",
+      "mailboxes": [
+        "INBOX",
+        "[Gmail]/Sent Mail",
+        "[Gmail]/All Mail"
+      ]
+    }
+  ],
+  "neverUnsubscribe": [],
+  "spamFlagged": [],
+  "coaches": {
+    "email_responder": "~/.mailhub/coaches/email-responder.md",
+    "legal_strategist": "~/.mailhub/coaches/legal-strategist.md"
+  }
+}
