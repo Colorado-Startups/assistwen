@@ -1,0 +1,58 @@
+{
+ "comment": "Mailhub's Process page config and the repo's maps file (Bastion actions/pages/action.yml; maps: pages/maps/README.md), engine v7.2.0. No deploy map: Mailhub ships no deployment. Triage keeps its card step: a feature is a card on the Mailhub board, project 14. The guard map comes from the Claudius pack that quality/config.json pins. The Process page draws build, ci and testing; the Claude tabs are on the Quality page.",
+ "repos": [
+  "mailhub"
+ ],
+ "docs": {
+  "maps": "quality/process/config.json"
+ },
+ "repo_url": "https://github.com/Colorado-Startups/mailhub/blob/main",
+ "maps": [
+  {
+   "use": "delivery"
+  },
+  {
+   "use": "guard"
+  },
+  {
+   "use": "adopt"
+  },
+  {
+   "use": "measure"
+  },
+  {
+   "use": "code"
+  },
+  {
+   "use": "triage"
+  },
+  {
+   "use": "secure"
+  }
+ ],
+ "data": "quality/process/data/org.json",
+ "history": null,
+ "out": "quality/dist",
+ "pages": {
+  "process": "process.html"
+ },
+ "tabs": [
+  "build",
+  "ci",
+  "testing"
+ ],
+ "heading": "mailhub",
+ "collector": "Git Crafter actions/pages",
+ "nav": [
+  {
+   "href": "index.html",
+   "label": "Quality, Speed and Consumption",
+   "icon": "speed"
+  },
+  {
+   "page": "process",
+   "label": "Process",
+   "icon": "plan"
+  }
+ ]
+}

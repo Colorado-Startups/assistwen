@@ -1,0 +1,45 @@
+{
+ "comment": "Mailhub's Quality, Speed and Consumption config (Bastion quality/CONFIG.md), engine v7.2.0, from templates/quality. Projects reads the Mailhub board, org project 14 (params.project_title in targets/github.json). Credits comes from the compute-crafter pack and the five Claude tabs from the Claudius pack, each pinned at a full commit SHA and named as [id, Name] pairs because actions/pages reads this list before it checks the packs out. Dropped: pages (Mailhub serves no site) and the desktop app tab.",
+ "tabs": [
+  "code",
+  "documentation",
+  "issues",
+  "pull-requests",
+  "discussions",
+  "actions",
+  "projects",
+  "security",
+  "dependabot",
+  "scanning",
+  "insights",
+  "settings",
+  [
+   "credits",
+   "Credits"
+  ],
+  [
+   "claude",
+   "Claude"
+  ],
+  [
+   "claude-settings",
+   "Claude settings"
+  ],
+  [
+   "blockers",
+   "Blockers"
+  ],
+  [
+   "tokens",
+   "Tokens"
+  ],
+  [
+   "instructions",
+   "Instructions"
+  ]
+ ],
+ "packs": [
+  "Colorado-Startups/claudius@a6f07b1b6987e29e37169682fd46f5714b77608a",
+  "SoulCraft-Org/compute-crafter@1a61a98297af903cf56d17d90303020cfcf60705"
+ ]
+}
