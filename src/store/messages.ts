@@ -200,17 +200,26 @@ export function upsertScrollManifest(sql: Sql, doc: ScrollManifestRow): void {
   );
 }
 
-/** Queues a digest-pinned plain-text approval item in `approval_queue`. */
+const ALLOWED_APPROVAL_FROM: Readonly<Record<'sealed' | 'recalled' | 'released' | 'cancelled', readonly string[]>> = {
+  sealed: ['pending'],
+  recalled: ['sealed'],
+  released: ['sealed'],
+  cancelled: ['pending', 'sealed'],
+};
+
+/** Queues a digest-pinned plain-text approval item in `approval_queue` while still pending. */
 export function enqueueApproval(sql: Sql, item: ApprovalItemRow): void {
   const now = item.createdAt ?? new Date().toISOString();
   sql.run(
     `INSERT INTO approval_queue (id, kind, title, payload_text, digest_sha256, state, recall_until, created_at)
      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
      ON CONFLICT (id) DO UPDATE SET
+       kind = excluded.kind,
        title = excluded.title,
        payload_text = excluded.payload_text,
        digest_sha256 = excluded.digest_sha256,
-       recall_until = excluded.recall_until`,
+       recall_until = excluded.recall_until
+     WHERE approval_queue.state = 'pending'`,
     item.id,
     item.kind,
     item.title,
@@ -221,25 +230,34 @@ export function enqueueApproval(sql: Sql, item: ApprovalItemRow): void {
   );
 }
 
-/** Transitions a queued approval item only when its pinned SHA-256 digest matches. */
+/** Atomically transitions a queued approval item only from an allowed state when its pinned SHA-256 digest matches. */
 export function decideApproval(
   sql: Sql,
   id: string,
   digestSha256: string,
   state: 'sealed' | 'recalled' | 'released' | 'cancelled',
 ): boolean {
-  const rows = sql.all<{ digest_sha256: string }>(
-    'SELECT digest_sha256 FROM approval_queue WHERE id = ?',
-    id,
-  );
-  if (rows.length === 0 || rows[0]?.digest_sha256 !== digestSha256) {
-    return false;
-  }
-  sql.run(
-    'UPDATE approval_queue SET state = ?, decided_at = ? WHERE id = ?',
-    state,
-    new Date().toISOString(),
-    id,
-  );
-  return true;
+  const allowed = ALLOWED_APPROVAL_FROM[state];
+  return sql.transaction(() => {
+    const rows = sql.all<{ digest_sha256: string; state: string }>(
+      'SELECT digest_sha256, state FROM approval_queue WHERE id = ?',
+      id,
+    );
+    const current = rows[0];
+    if (!current || current.digest_sha256 !== digestSha256 || !allowed.includes(current.state)) {
+      return false;
+    }
+    const placeholders = allowed.map(() => '?').join(', ');
+    sql.run(
+      `UPDATE approval_queue
+       SET state = ?, decided_at = ?
+       WHERE id = ? AND digest_sha256 = ? AND state IN (${placeholders})`,
+      state,
+      new Date().toISOString(),
+      id,
+      digestSha256,
+      ...allowed,
+    );
+    return true;
+  });
 }

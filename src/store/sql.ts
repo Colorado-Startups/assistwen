@@ -12,7 +12,7 @@ export interface Sql {
 
 export interface DurableStorage {
   sql: {
-    exec: (query: string, ...bindings: SqlValue[]) => { toArray(): Record<string, SqlValue>[] };
+    exec: (query: string, ...bindings: SqlValue[]) => { toArray(): unknown[] };
   };
   transactionSync<T>(fn: () => T): T;
 }
@@ -36,7 +36,7 @@ export function nodeSql(db: NodeDatabaseLike): Sql {
       db.prepare(query).run(...params);
     },
     transaction: <T>(fn: () => T): T => {
-      const outer = depth === 0;
+      const outer = depth === 0 && !db.isTransaction;
       const mark = `sp_${depth}`;
       db.exec(outer ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${mark}`);
       depth += 1;

@@ -198,9 +198,42 @@ test('portable durableSql and openSql initialize identical tables and support ca
     digestSha256: 'abc123digest',
     recallUntil: '2026-12-10T15:05:10Z',
   });
+  // Direct skip from pending -> released must fail
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'released'), false);
+  // Wrong digest must fail
   assert.equal(decideApproval(durable, 'wax-1', 'wrong-digest', 'sealed'), false);
   assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'sealed'), true);
   assert.equal(durable.all<{ state: string }>("SELECT state FROM approval_queue WHERE id = 'wax-1'")[0]?.state, 'sealed');
+
+  // Re-enqueue cannot mutate an already sealed approval item
+  enqueueApproval(durable, {
+    id: 'wax-1',
+    kind: 'calendar',
+    title: 'Tampered',
+    payloadText: 'Malicious payload',
+    digestSha256: 'evil-digest',
+  });
+  const sealedRow = durable.all<{ title: string; digest_sha256: string; kind: string }>(
+    "SELECT title, digest_sha256, kind FROM approval_queue WHERE id = 'wax-1'",
+  )[0]!;
+  assert.equal(sealedRow.title, 'Reply to Alex');
+  assert.equal(sealedRow.digest_sha256, 'abc123digest');
+  assert.equal(sealedRow.kind, 'reply');
+
+  // Terminal states (recalled / cancelled / released) cannot re-transition
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'recalled'), true);
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'released'), false);
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'sealed'), false);
+
+  enqueueApproval(durable, {
+    id: 'wax-2',
+    kind: 'scroll',
+    title: 'Cancel test',
+    payloadText: 'Clean text',
+    digestSha256: 'wax2digest',
+  });
+  assert.equal(decideApproval(durable, 'wax-2', 'wax2digest', 'cancelled'), true);
+  assert.equal(decideApproval(durable, 'wax-2', 'wax2digest', 'released'), false);
   opened.close();
 });
 

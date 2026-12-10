@@ -201,3 +201,6 @@ CREATE TABLE IF NOT EXISTS actions (
   detail     TEXT,
   ok         INTEGER NOT NULL DEFAULT 1
 );
+
+INSERT INTO meta (key, value) VALUES ('schema_version', '2')
+ON CONFLICT (key) DO UPDATE SET value = excluded.value;
