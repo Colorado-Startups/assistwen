@@ -414,9 +414,55 @@ export class MailadrielSpire {
 
     if (u.pathname === '/api/hand' && request.method === 'GET') {
       const cards = this.sql.all(
-        "SELECT id, message_id, thread_key, from_addr, subject, date, sender_class FROM messages WHERE is_from_owner = 0 AND folder NOT IN ('Archive', 'Records') ORDER BY date DESC LIMIT 5",
+        "SELECT id, message_id, thread_key, from_addr, subject, date, sender_class, body_text FROM messages WHERE is_from_owner = 0 AND folder NOT IN ('Archive', 'Records') ORDER BY date DESC LIMIT 5",
       );
       return json({ hand: cards });
+    }
+
+    if (u.pathname === '/api/calendar' && request.method === 'GET') {
+      const events = this.sql.all(
+        'SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24',
+      );
+      return json({ events });
+    }
+
+    if (u.pathname === '/api/scrolls' && request.method === 'GET') {
+      const scrolls = this.sql.all(
+        'SELECT file_id, provider, name, shared_external, modified_at FROM drive_scrolls ORDER BY modified_at DESC LIMIT 20',
+      );
+      return json({ scrolls });
+    }
+
+    if (u.pathname === '/api/approvals' && request.method === 'GET') {
+      const queue = this.sql.all(
+        'SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue ORDER BY created_at DESC LIMIT 20',
+      );
+      return json({ queue });
+    }
+
+    if (u.pathname === '/api/triage' && request.method === 'POST') {
+      let body: { kind?: string; title?: string; payloadText?: string };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return json({ error: 'invalid_json' }, 400);
+      }
+      const allowedKinds = new Set(['reply', 'calendar', 'unsubscribe', 'scroll']);
+      if (typeof body.kind !== 'string' || !allowedKinds.has(body.kind) || typeof body.title !== 'string' || typeof body.payloadText !== 'string') {
+        return json({ error: 'invalid_proposal' }, 400);
+      }
+      const id = `hud_${crypto.randomUUID()}`;
+      const raw = new TextEncoder().encode(body.payloadText);
+      const buf = await crypto.subtle.digest('SHA-256', raw);
+      const digestSha256 = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+      enqueueApproval(this.sql, {
+        id,
+        kind: body.kind as 'reply' | 'calendar' | 'unsubscribe' | 'scroll',
+        title: body.title.slice(0, 180),
+        payloadText: body.payloadText,
+        digestSha256,
+      });
+      return json({ ok: true, id, state: 'pending', digestSha256 });
     }
 
     return json({ error: 'Not found' }, 404);

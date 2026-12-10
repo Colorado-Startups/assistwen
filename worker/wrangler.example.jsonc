@@ -7,12 +7,11 @@
   "observability": {
     "enabled": true
   },
-  // M8 adds static HUD assets under ../game/public:
-  // "assets": {
-  //   "directory": "../game/public",
-  //   "binding": "ASSETS",
-  //   "run_worker_first": ["/health", "/mcp", "/link", "/link/*", "/api/*", "/.well-known/*", "/register", "/authorize", "/token"]
-  // },
+  "assets": {
+    "directory": "../game/public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/health", "/mcp", "/link", "/link/*", "/api/*", "/.well-known/*", "/register", "/authorize", "/token"]
+  },
   "durable_objects": {
     "bindings": [
       {
