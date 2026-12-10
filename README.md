@@ -1,38 +1,50 @@
-# Mailhub
+# Mailadriel (`may-LAD-ree-ul`)
 
-Open-source local cross-account email triage. Indexes IMAP mailboxes into one searchable SQLite store, connects your AI over MCP to research sender history and draft replies, and opens drafts in Apple Mail so you send with your own click. Apache-2.0.
+Open-source gamified Inbox Zero, Calendar Harmony, and Sealed Scroll engine across **Google Workspace**, **Microsoft 365**, and **Apple iCloud**, paired with `$0` Cloudflare Edge `/mcp` and 8 allowed AI Desktop Apps. Apache-2.0.
 
 ```mermaid
 flowchart LR
-  M[Incoming Mail] --> S[SQLite + FTS5 Index]
-  S --> MCP[Mailhub MCP Server]
-  MCP --> AI[Your AI + Coach Prompts]
-  AI --> D[Draft Saved]
-  D --> AM[Apple Mail Reply]
-  AM --> C{Your Click}
+  AI["8 Allowed AI Desktop Apps<br/>Antigravity · Gemini · OpenCode · Devin<br/>Goose · Zed · Claude · Copilot/M365"] -->|"/mcp (Read + Propose)"| CF["Buyer's $0 Cloudflare Edge<br/>1 Worker + 1 SQLite Durable Object"]
+  CF <-->|"/link HMAC WS"| APP["Mailadriel Engine / Store App<br/>Mirror Spire v2 + Wax Seal + 10s Recall"]
+  APP -->|"Only After Wax Seal Click"| WS["Google · Microsoft 365 · Apple iCloud"]
 ```
 
-## Tripartite Architecture
+## Mirror Spire v2 Loop
 
-| Repo | Visibility | Role | Holds |
+| Arena | Business Outcome | Game Mechanic | Safety Rail |
 |---|---|---|---|
-| `Colorado-Startups/mailhub` (this repo) | Public (Apache-2.0) | Base open-source product | Config-driven sync, FTS5 store, classifier, unsubscribe gate, Apple Mail bridge, MCP server, default coaches |
-| `Colorado-Startups/mailhub-pro` | Private | Paid macOS installer | Signed `Mailhub Pro.pkg` build, guided setup, terms, sales |
-| Personal overlay repo (for example `Soul-Craft/mail`) | Private | Owner configuration & data | Personal address guards, private ledger docs, custom coach overrides |
+| **Dispatch Desk** | Inbox Zero + fast replies | Sub-100ms 5-card intent hands (`R/E/S/D/U/C/F/Z`), Balatro clarity combos | VIP Smart Threshold + Wax Seal + 10s Recall |
+| **Mirror of Time** | Calendar triage & time-blocking | Inline 3-Chip Slot Picker (`C`, `1/2/3`), spatial Chrono-Grid focus charters | 70% cap warning + explicit slot confirm |
+| **Scroll Vault** | Drive / OneDrive / iCloud attachments | Drive Compass recent ranker (`F`), zero raw blobs in SQLite | External-recipient leak check + `> 3 MB` uploadSession |
+| **Storm Boss Waves** | Backlog clearing without burnout | 5 phased waves (*Newsletter Swarm* to *VIP Summit*) + Tier A/B Deck Culls | Aligned Unsubscribe Gate + Quiet Spire exit |
 
-## Design Principles
+## Folder Map
 
-| Rule | Why |
+| Path | Role | Details |
+|---|---|---|
+| `src/` | Core store, classifier, Apple bridge, stdio MCP server | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts) |
+| `bin/` | CLI entrypoints for sync and stdio MCP | [`bin/mailadriel-sync.ts`](bin/mailadriel-sync.ts), [`bin/mailadriel-mcp.ts`](bin/mailadriel-mcp.ts) |
+| `coaches/` | Email Responder & Legal Strategist prompt frameworks | [`coaches/email-responder.md`](coaches/email-responder.md), [`coaches/legal-strategist.md`](coaches/legal-strategist.md) |
+| `test/` | Node 26 unit, privacy, safety, and MCP test suite | [`test/privacy.test.ts`](test/privacy.test.ts), [`test/mcp.test.ts`](test/mcp.test.ts) |
+| `docs/wiki/` | Visual architecture, game, connector, and setup wiki | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
+| `tools/` | Brand and dash hygiene checks | [`tools/check_dashes.py`](tools/check_dashes.py) |
+| `quality/` | Quality, Speed and Consumption and Process configs | [`quality/config.json`](quality/config.json), [`quality/targets/github.json`](quality/targets/github.json) |
+
+## Governance & Links
+
+| Surface | Link |
 |---|---|
-| **Apple Mail sends, not SMTP** | `Mail.app` `reply` preserves `In-Reply-To` and `References`; Mailhub never stores sending credentials |
-| **Headers + plain text only** | Keeps `data/mail.db` compact and omits HTML payloads and attachment bytes |
-| **No destructive MCP tools** | MCP tools are read-or-prepare only; `send`, `unsubscribe`, `archive`, and `delete` never execute over MCP |
-| **Aligned unsubscribe gate** | Tier A/B automation requires authentication pass (or forwarded missing header) plus organizational domain match |
-| **Identity role separation** | `assertSendable()` and `assertForwardTarget()` block exposing a protected login address as `From` or forwarding target |
+| **Project Board** | [Board #14: Mailadriel](https://github.com/orgs/Colorado-Startups/projects/14) |
+| **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/mailadriel/issues) |
+| **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/mailadriel/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
+| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/mailadriel-pro` |
+| **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
-## Setup
+## Quickstart
 
-1. Requires macOS and Node 22 or newer (`node:sqlite` built in, no native compilation step).
-2. Copy `config.example.json` to `~/.mailhub/config.json` (or set `MAILHUB_CONFIG`) and add your own account addresses and mailboxes.
-3. Store read-only IMAP app passwords directly in the macOS Keychain via Terminal (`security add-generic-password -a <login> -s <service> -w`). Mailhub reads Keychain items and never writes secrets.
-4. Run `npm ci`, `npm run sync`, and `npm run mcp`.
+```bash
+npm ci
+npm run typecheck
+npm test
+python3 -I tools/check_dashes.py
+```
