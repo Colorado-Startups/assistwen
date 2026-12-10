@@ -15,7 +15,7 @@ export function detectOrigin(
   return `via:${accountId}`;
 }
 
-export const DEFAULT_LEGACY_ORIGIN_PATTERNS = [
+const DEFAULT_LEGACY_ORIGIN_PATTERNS = [
   { origin: 'via:gmail', domains: /@gmail\.com/, received: /google\.com|googlemail\.com/ },
   { origin: 'via:outlook', domains: /@outlook\.com|@hotmail\.com|@live\.com/, received: /outlook\.com|protection\.outlook\.com/ },
 ] as const;

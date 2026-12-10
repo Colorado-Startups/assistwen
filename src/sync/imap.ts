@@ -9,9 +9,7 @@ import { detectOrigin } from '../classify/origin.ts';
 import { keychainPassword } from './keychain.ts';
 import { isOwnAddress, type IdentityConfig, type ImapAccount } from '../identity.ts';
 
-export { detectOrigin };
-
-export interface SyncOptions {
+interface SyncOptions {
   /** Cap per mailbox for bounded initial sync. */
   limit?: number;
   onProgress?: (mailbox: string, done: number) => void;

@@ -5,7 +5,7 @@ import { assertSendable, loadIdentityConfig, type IdentityConfig } from '../iden
 
 const exec = promisify(execFile);
 
-export class MailBridgeError extends Error {
+class MailBridgeError extends Error {
   stderr?: string;
   constructor(message: string, stderr?: string) {
     super(message);
@@ -33,14 +33,14 @@ async function osascript(script: string, timeoutMs = 30_000): Promise<string> {
   }
 }
 
-export async function mailIsRunning(): Promise<boolean> {
+async function mailIsRunning(): Promise<boolean> {
   const out = await osascript(
     'tell application "System Events" to return (exists (processes where name is "Mail"))');
   return out === 'true';
 }
 
 /** Locate a message by RFC Message-ID, scoped to one mailbox. */
-export async function findMessage(
+async function findMessage(
   messageId: string, mailbox = 'INBOX', account?: string,
 ): Promise<boolean> {
   const box = account
@@ -58,7 +58,7 @@ export async function findMessage(
   return out === 'true';
 }
 
-export interface ReplyRequest {
+interface ReplyRequest {
   /** RFC Message-ID of the message being replied to. */
   messageId: string;
   body: string;
@@ -73,7 +73,7 @@ export interface ReplyRequest {
   send?: boolean;
 }
 
-export interface ReplyResult {
+interface ReplyResult {
   ok: boolean;
   sent: boolean;
   opened: boolean;
@@ -122,7 +122,7 @@ export async function replyViaMail(
 }
 
 /** Verify a sent message actually landed in Sent. */
-export async function verifyInSent(subject: string, withinMinutes = 5): Promise<boolean> {
+async function verifyInSent(subject: string, withinMinutes = 5): Promise<boolean> {
   const out = await osascript(`
     tell application "Mail"
       set cutoff to (current date) - ${withinMinutes * 60}

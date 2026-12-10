@@ -1,6 +1,6 @@
 # Email Responder Coach
 
-> Client-agnostic email communication coach shipped as a default prompt with open-source `mailhub`. Users may override it in `~/.mailhub/config.json`.
+> Client-agnostic email communication coach shipped as a default prompt with open-source `mailadriel`. Users may override it in `~/.mailadriel/config.json`.
 
 ## Purpose
 

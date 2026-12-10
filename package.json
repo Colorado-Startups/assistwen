@@ -1,29 +1,28 @@
 {
-  "name": "mailhub",
-  "version": "0.1.0",
+  "name": "mailadriel",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Local cross-account email triage. Indexes IMAP and Graph mailboxes into SQLite + FTS5, drafts replies via MCP, and sends through Apple Mail. Uses built-in node:sqlite with no native build step.",
+  "description": "Local-first gamified email, calendar, and drive scroll triage. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "echo \"no build step: Node runs TypeScript directly\"",
     "test": "node --test \"test/**/*.test.ts\"",
-    "sync": "node --experimental-strip-types bin/mailhub-sync.ts",
+    "sync": "node --experimental-strip-types bin/mailadriel-sync.ts",
     "typecheck": "tsc --noEmit",
-    "mcp": "node bin/mailhub-mcp.ts"
+    "mcp": "node bin/mailadriel-mcp.ts",
+    "lint:dashes": "python3 -I tools/check_dashes.py"
   },
   "dependencies": {
-    "@azure/msal-node": "^7.1.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "imapflow": "^2.9.1",
-    "mailparser": "^3.12.4",
+    "imapflow": "2.12.2",
+    "mailparser": "3.15.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/mailparser": "^3.9.0",
-    "@types/node": "^26.6.5",
+    "@types/node": "26.6.11",
     "typescript": "^7.0.2"
   }
 }
