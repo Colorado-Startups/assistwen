@@ -228,8 +228,8 @@ export class MailadrielSpire {
           redirect_uris: client.redirectUris,
           token_endpoint_auth_method: 'none',
         }, 201);
-      } catch (err) {
-        return json({ error: 'invalid_client_metadata', error_description: err instanceof Error ? err.message : String(err) }, 400);
+      } catch {
+        return json({ error: 'invalid_client_metadata', error_description: 'Invalid OAuth client registration metadata' }, 400);
       }
     }
 

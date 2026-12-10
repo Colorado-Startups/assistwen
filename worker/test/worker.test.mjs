@@ -180,6 +180,7 @@ test('Worker enforces Bearer auth on /mcp, executes FTS5 + read/propose tools, a
       },
       body: JSON.stringify([
         { jsonrpc: '2.0', id: 1, method: 'ping' },
+        { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 99 } },
         { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_messages', arguments: { query: 'budget' } } },
         {
           jsonrpc: '2.0',

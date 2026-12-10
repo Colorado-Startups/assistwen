@@ -266,7 +266,9 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
   if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
     return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
   }
+  const isNotification = !Object.prototype.hasOwnProperty.call(rpc, 'id') || rpc['id'] === undefined;
   const method = rpc['method'];
+  if (isNotification || method === 'notifications/initialized') return null;
   if (method === 'initialize') {
     return {
       jsonrpc: '2.0',
@@ -279,7 +281,6 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
     };
   }
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'notifications/initialized') return null;
   if (method === 'tools/list') {
     return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
   }
@@ -303,13 +304,13 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
         id,
         result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
       };
-    } catch (err) {
+    } catch {
       return {
         jsonrpc: '2.0',
         id,
         result: {
           isError: true,
-          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+          content: [{ type: 'text', text: 'Invalid tool arguments or store state' }],
         },
       };
     }
