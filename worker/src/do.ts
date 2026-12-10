@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// MailadrielSpire SQLite Durable Object with FTS5 and WebSocket Hibernation API ($0 no-card tier).
+// MailadrielSpire SQLite Durable Object with FTS5, OAuth 2.1 tokens, and WebSocket Hibernation API ($0 no-card tier).
 
 import { durableSql, type DurableStorage, type Sql } from '../../src/store/sql.ts';
 import { migrateSql } from '../../src/store/schema-statements.ts';
@@ -18,6 +18,9 @@ import {
   type RegisteredClient,
 } from './auth.ts';
 
+const MAX_DCR_CLIENTS = 32;
+const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
+
 export interface DurableContextLike {
   readonly storage: DurableStorage;
   blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T> | T;
@@ -28,6 +31,7 @@ export interface DurableContextLike {
 
 export interface WebSocketPairFactory {
   create(): [unknown, unknown];
+  createUpgradeResponse?(client: unknown): Response;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -35,6 +39,12 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' },
   });
+}
+
+function normalizeUtcIso(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) throw new Error('Invalid timestamp');
+  return d.toISOString();
 }
 
 export class MailadrielSpire {
@@ -67,13 +77,20 @@ export class MailadrielSpire {
     }
   }
 
-  /** Stores a dynamically registered OAuth 2.1 public PKCE client in Durable Object meta/OAuth table. */
+  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS to prevent storage exhaustion. */
   saveDcrClient(client: RegisteredClient): void {
-    this.sql.run(
-      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
-      `oauth_client:${client.clientId}`,
-      JSON.stringify(client),
-    );
+    this.sql.transaction(() => {
+      const existing = this.sql.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'oauth_client:%' ORDER BY key ASC");
+      while (existing.length >= MAX_DCR_CLIENTS) {
+        const oldest = existing.shift();
+        if (oldest) this.sql.run('DELETE FROM meta WHERE key = ?', oldest.key);
+      }
+      this.sql.run(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+        `oauth_client:${client.clientId}`,
+        JSON.stringify(client),
+      );
+    });
   }
 
   getDcrClient(clientId: string): RegisteredClient | null {
@@ -99,7 +116,35 @@ export class MailadrielSpire {
     });
   }
 
-  private applySyncBatch(payload: Record<string, unknown>): { readonly syncedMessages: number; readonly syncedEvents: number; readonly syncedScrolls: number } {
+  issueAccessToken(scope: string, ttlSec = 3600): string {
+    const rand = new Uint8Array(24);
+    crypto.getRandomValues(rand);
+    const token = 'mdr_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    this.sql.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+      `oauth_token:${token}`,
+      JSON.stringify({ scope, expiresAtMs: Date.now() + ttlSec * 1000 }),
+    );
+    return token;
+  }
+
+  verifyAccessToken(token: string): boolean {
+    const key = `oauth_token:${token}`;
+    const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+    if (!row) return false;
+    const parsed = JSON.parse(row.value) as { expiresAtMs?: number };
+    if (!parsed.expiresAtMs || Date.now() > parsed.expiresAtMs) {
+      this.sql.run('DELETE FROM meta WHERE key = ?', key);
+      return false;
+    }
+    return true;
+  }
+
+  private applySyncBatch(payload: Record<string, unknown>): {
+    readonly syncedMessages: number;
+    readonly syncedEvents: number;
+    readonly syncedScrolls: number;
+  } {
     const accountId = typeof payload['accountId'] === 'string' && payload['accountId'] ? payload['accountId'] : 'primary';
     const address = typeof payload['address'] === 'string' ? payload['address'] : 'owner@example.com';
     const provider = typeof payload['provider'] === 'string' ? payload['provider'] : 'google';
@@ -126,6 +171,9 @@ export class MailadrielSpire {
           const messageId = String(m['messageId'] ?? '');
           const subject = String(m['subject'] ?? '');
           if (!messageId) continue;
+          const threadKey = threadKeyFor(
+            typeof m['threadKey'] === 'string' && m['threadKey'].trim() ? m['threadKey'] : subject,
+          );
           this.sql.run(
             `INSERT INTO messages (
               account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder,
@@ -136,16 +184,16 @@ export class MailadrielSpire {
               body_text = COALESCE(excluded.body_text, messages.body_text)`,
             accountId,
             messageId,
-            String(m['threadKey'] ?? threadKeyFor(subject)),
+            threadKey,
             String(m['fromAddr'] ?? ''),
             JSON.stringify(Array.isArray(m['toAddrs']) ? m['toAddrs'] : []),
             subject,
-            String(m['date'] ?? new Date().toISOString()),
+            typeof m['date'] === 'string' ? normalizeUtcIso(m['date']) : new Date().toISOString(),
             String(m['folder'] ?? 'INBOX'),
             m['isFromOwner'] ? 1 : 0,
-            typeof m['bodyText'] === 'string' ? m['bodyText'] : '',
+            typeof m['bodyText'] === 'string' ? m['bodyText'] : null,
             JSON.stringify(Array.isArray(m['attachmentNames']) ? m['attachmentNames'] : []),
-            typeof m['senderClass'] === 'string' ? m['senderClass'] : 'personal',
+            typeof m['senderClass'] === 'string' ? m['senderClass'] : null,
           );
           syncedMessages += 1;
         }
@@ -161,8 +209,8 @@ export class MailadrielSpire {
             provider: (ev['provider'] as 'google' | 'microsoft' | 'icloud') ?? 'google',
             eventUid: String(ev['eventUid']),
             title: String(ev['title'] ?? 'Busy'),
-            startAt: String(ev['startAt']),
-            endAt: String(ev['endAt']),
+            startAt: normalizeUtcIso(String(ev['startAt'])),
+            endAt: normalizeUtcIso(String(ev['endAt'])),
             tz: typeof ev['tz'] === 'string' ? ev['tz'] : 'UTC',
           });
           syncedEvents += 1;
@@ -181,7 +229,7 @@ export class MailadrielSpire {
             name: String(sc['name']),
             mimeType: String(sc['mimeType'] ?? 'application/octet-stream'),
             sizeBytes: typeof sc['sizeBytes'] === 'number' ? sc['sizeBytes'] : 0,
-            modifiedAt: String(sc['modifiedAt'] ?? new Date().toISOString()),
+            modifiedAt: typeof sc['modifiedAt'] === 'string' ? normalizeUtcIso(sc['modifiedAt']) : new Date().toISOString(),
             sharedExternal: Boolean(sc['sharedExternal']),
           });
           syncedScrolls += 1;
@@ -194,11 +242,18 @@ export class MailadrielSpire {
 
   async fetch(request: Request): Promise<Response> {
     const u = new URL(request.url);
+    const upgradeHeader = (request.headers.get('upgrade') ?? '').toLowerCase();
 
-    if (request.headers.get('upgrade') === 'websocket') {
+    if (upgradeHeader === 'websocket') {
+      if (u.pathname !== '/link' && u.pathname !== '/link/ws') {
+        return json({ error: 'WebSocket upgrades allowed only on authenticated /link' }, 403);
+      }
       if (this.wsFactory && typeof this.ctx.acceptWebSocket === 'function') {
         const [client, server] = this.wsFactory.create();
         this.ctx.acceptWebSocket(server);
+        if (this.wsFactory.createUpgradeResponse) {
+          return this.wsFactory.createUpgradeResponse(client);
+        }
         return new Response(null, { status: 101, webSocket: client } as ResponseInit);
       }
       if (typeof (globalThis as Record<string, unknown>)['WebSocketPair'] === 'function') {
@@ -233,26 +288,66 @@ export class MailadrielSpire {
       }
     }
 
-    if (u.pathname === '/internal/oauth/issue' && request.method === 'POST') {
-      const rec = (await request.json()) as AuthCodeRecord;
-      if (!this.getDcrClient(rec.clientId)) {
-        return json({ error: 'invalid_client' }, 400);
+    if (u.pathname === '/oauth/authorize' && request.method === 'POST') {
+      const { clientId, redirectUri, codeChallenge, state, scope } = (await request.json()) as {
+        clientId?: string;
+        redirectUri?: string;
+        codeChallenge?: string;
+        state?: string;
+        scope?: string;
+      };
+      const registered = clientId ? this.getDcrClient(clientId) : null;
+      if (!registered || !redirectUri || !registered.redirectUris.includes(redirectUri) || !codeChallenge) {
+        return json({ error: 'invalid_request' }, 400);
       }
-      this.issueAuthCode(rec);
-      return json({ ok: true });
+      const rand = new Uint8Array(18);
+      crypto.getRandomValues(rand);
+      const code = 'mdc_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+      this.issueAuthCode({
+        code,
+        clientId: registered.clientId,
+        redirectUri,
+        codeChallenge,
+        scope: scope ?? 'mailadriel:read mailadriel:propose',
+        expiresAtMs: Date.now() + 300_000,
+      });
+      const redirect = new URL(redirectUri);
+      redirect.searchParams.set('code', code);
+      if (state) redirect.searchParams.set('state', state);
+      return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
     }
 
-    if (u.pathname === '/internal/oauth/exchange' && request.method === 'POST') {
-      const { code, clientId, redirectUri, codeVerifier } = (await request.json()) as {
-        code: string;
-        clientId: string;
-        redirectUri: string;
-        codeVerifier: string;
+    if (u.pathname === '/oauth/token' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        grant_type?: string;
+        code?: string;
+        client_id?: string;
+        redirect_uri?: string;
+        code_verifier?: string;
       };
-      const record = this.consumeAuthCode(code);
-      if (!record) return json({ ok: false, error: 'invalid_grant' }, 400);
-      const valid = await verifyPkceCodeExchange(record, { clientId, redirectUri, codeVerifier });
-      return json({ ok: valid, scope: record.scope }, valid ? 200 : 400);
+      if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const record = this.consumeAuthCode(body.code);
+      if (!record) return json({ error: 'invalid_grant' }, 400);
+      const valid = await verifyPkceCodeExchange(record, {
+        clientId: body.client_id,
+        redirectUri: body.redirect_uri,
+        codeVerifier: body.code_verifier,
+      });
+      if (!valid) return json({ error: 'invalid_grant' }, 400);
+      const accessToken = this.issueAccessToken(record.scope);
+      return json({
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: 3600,
+        scope: record.scope,
+      });
+    }
+
+    if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
+      const { token } = (await request.json()) as { token?: string };
+      return json({ valid: typeof token === 'string' && this.verifyAccessToken(token) });
     }
 
     if (u.pathname === '/link/sync' && request.method === 'POST') {
@@ -274,12 +369,21 @@ export class MailadrielSpire {
 
     if (u.pathname === '/link/decide' && request.method === 'POST') {
       const body = (await request.json()) as {
-        id: string;
-        digestSha256: string;
-        state: 'sealed' | 'recalled' | 'released' | 'cancelled';
+        id?: string;
+        digestSha256?: string;
+        state?: string;
       };
-      const ok = decideApproval(this.sql, body.id, body.digestSha256, body.state);
-      return json({ ok, id: body.id, state: body.state }, ok ? 200 : 409);
+      if (
+        typeof body.id !== 'string' ||
+        typeof body.digestSha256 !== 'string' ||
+        typeof body.state !== 'string' ||
+        !ALLOWED_DECISION_STATES.has(body.state)
+      ) {
+        return json({ ok: false, error: 'Invalid decision payload or state' }, 400);
+      }
+      const typedState = body.state as 'sealed' | 'recalled' | 'released' | 'cancelled';
+      const ok = decideApproval(this.sql, body.id, body.digestSha256, typedState);
+      return json({ ok, id: body.id, state: typedState }, ok ? 200 : 409);
     }
 
     if (u.pathname === '/api/spire' && request.method === 'GET') {

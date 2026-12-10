@@ -37,6 +37,14 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function toUtcIso(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error('Invalid ISO timestamp');
+  }
+  return d.toISOString();
+}
+
 registerTool('search_messages', {
   description: 'Full-text FTS5 search over indexed plain-text headers and message bodies.',
   inputSchema: {
@@ -125,15 +133,24 @@ registerTool('propose_reply', {
     required: ['toAddr', 'subject', 'bodyText'],
   },
 }, async (sql, args) => {
-  const toAddr = typeof args['toAddr'] === 'string' ? args['toAddr'].trim() : '';
-  const subject = typeof args['subject'] === 'string' ? args['subject'].trim() : '';
+  const toAddr = (typeof args['toAddr'] === 'string' ? args['toAddr'] : '').replace(/[\r\n]/g, ' ').trim();
+  const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
   const bodyText = typeof args['bodyText'] === 'string' ? args['bodyText'] : '';
   if (!toAddr || !subject || !bodyText) throw new Error('toAddr, subject, and bodyText are required');
   const id = typeof args['id'] === 'string' && args['id'].trim() ? args['id'].trim() : `rep_${crypto.randomUUID()}`;
   const payloadText = `To: ${toAddr}\nSubject: ${subject}\n\n${bodyText}`;
   const digestSha256 = await sha256Hex(payloadText);
   enqueueApproval(sql, { id, kind: 'reply', title: subject, payloadText, digestSha256 });
-  return { id, state: 'pending', digestSha256, requiresOwnerApproval: true };
+  const row = sql.all<{ state: string; digest_sha256: string }>(
+    'SELECT state, digest_sha256 FROM approval_queue WHERE id = ?',
+    id,
+  )[0];
+  return {
+    id,
+    state: row?.state ?? 'pending',
+    digestSha256: row?.digest_sha256 ?? digestSha256,
+    requiresOwnerApproval: true,
+  };
 });
 
 registerTool('propose_calendar_slots', {
@@ -151,19 +168,30 @@ registerTool('propose_calendar_slots', {
     required: ['subject', 'fromAddr', 'ownerAddr', 'windowStart', 'windowEnd'],
   },
 }, async (sql, args) => {
-  const subject = typeof args['subject'] === 'string' ? args['subject'] : '';
-  const fromAddr = typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '';
-  const ownerAddr = typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '';
-  const windowStart = typeof args['windowStart'] === 'string' ? args['windowStart'] : '';
-  const windowEnd = typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '';
+  const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
+  const fromAddr = (typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '').replace(/[\r\n]/g, ' ').trim();
+  const ownerAddr = (typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '').replace(/[\r\n]/g, ' ').trim();
+  const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
+  const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
   const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
-  const rows = listCalendarWindow(sql, windowStart, windowEnd);
-  const events = rows.map((r) => ({
-    startAt: String(r['start_at']),
-    endAt: String(r['end_at']),
-    busyStatus: String(r['busy_status'] ?? 'busy'),
-  }));
-  const slots = suggestThreeSlots(events, windowStart, windowEnd, duration);
+  // Widen SQL prefilter +/-24h in case legacy rows carry offsets, then normalize all instants to UTC before overlap math.
+  const padStart = new Date(Date.parse(winStartIso) - 86_400_000).toISOString();
+  const padEnd = new Date(Date.parse(winEndIso) + 86_400_000).toISOString();
+  const rows = listCalendarWindow(sql, padStart, padEnd);
+  const events = rows
+    .map((r) => {
+      const sMs = Date.parse(String(r['start_at']));
+      const eMs = Date.parse(String(r['end_at']));
+      if (!Number.isFinite(sMs) || !Number.isFinite(eMs)) return null;
+      return {
+        startAt: new Date(sMs).toISOString(),
+        endAt: new Date(eMs).toISOString(),
+        busyStatus: String(r['busy_status'] ?? 'busy'),
+      };
+    })
+    .filter((ev): ev is { startAt: string; endAt: string; busyStatus: string } => ev !== null);
+
+  const slots = suggestThreeSlots(events, winStartIso, winEndIso, duration);
   if (slots.length === 0) return { slots: [], proposal: null };
   const proposal = buildEventProposalFromThread({
     subject,
@@ -352,7 +380,5 @@ export async function handleMcpRequest(sql: Sql, request: Request): Promise<Resp
   }
   const single = await dispatchSingle(sql, body);
   if (single === null) return new Response(null, { status: 202 });
-  const err = single['error'] as { code?: number } | undefined;
-  const status = err ? (err.code === -32601 ? 404 : 400) : 200;
-  return jsonResp(single, status);
+  return jsonResp(single, 200);
 }
