@@ -23,6 +23,7 @@ jobs:
         test/**
         worker/**
         game/**
+        plugin/**
         coaches/**
         tools/**
         **/*.md
@@ -37,6 +38,7 @@ jobs:
         test/**
         worker/**
         game/**
+        plugin/**
         package.json
         package-lock.json
         tsconfig.json

@@ -1,9 +1,14 @@
 {
   "name": "mailadriel",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Local-first gamified email, calendar, and drive scroll triage. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
+  "bin": {
+    "mailadriel-connect": "tools/connect-ai.mjs",
+    "mailadriel-mcp": "bin/mailadriel-mcp.ts",
+    "mailadriel-sync": "bin/mailadriel-sync.ts"
+  },
   "engines": {
     "node": ">=22"
   },
