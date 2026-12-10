@@ -1,0 +1,15 @@
+{
+  "name": "mailadriel",
+  "version": "1.0.0",
+  "description": "Sunlit Mirror Spire v2 Inbox Zero, Chrono Calendar, and Drive Scroll MCP toolkit.",
+  "license": "Apache-2.0",
+  "mcp": {
+    "endpoint": "/mcp",
+    "auth": "oauth2-dcr-pkce-s256",
+    "readOnlyPlusPropose": true
+  },
+  "skills": [
+    "skills/mailadriel-triage/SKILL.md",
+    "skills/mailadriel-calendar/SKILL.md"
+  ]
+}

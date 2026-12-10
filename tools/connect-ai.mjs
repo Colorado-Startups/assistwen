@@ -1,0 +1,288 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// Configure any of the 8 allowed AI Desktop Apps for Mailadriel Remote /mcp (OAuth 2.1 DCR + PKCE S256).
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const ALLOWED_CLIENTS = Object.freeze([
+  'antigravity',
+  'gemini',
+  'opencode',
+  'devin',
+  'goose',
+  'zed',
+  'claude',
+  'copilot',
+]);
+
+const DISALLOWED_CLIENTS = new Set(['openai', 'chatgpt', 'grok', 'xai']);
+const BLOCKED_HOSTS = new Set(['api.openai.com', 'chatgpt.com', 'api.x.ai', 'grok.com']);
+
+export function validateMcpUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error('Invalid MCP endpoint URL');
+  }
+  if (u.protocol !== 'https:') throw new Error('MCP endpoint must use https://');
+  if (u.username || u.password) throw new Error('MCP endpoint URL must not include credentials');
+  const host = u.hostname.toLowerCase();
+  if (host.endsWith('.cn') || BLOCKED_HOSTS.has(host)) {
+    throw new Error(`Disallowed MCP host: ${host}`);
+  }
+  const cleanPath = u.pathname === '/' ? '/mcp' : u.pathname.endsWith('/mcp') ? u.pathname : `${u.pathname.replace(/\/+$/, '')}/mcp`;
+  return `${u.origin}${cleanPath}`;
+}
+
+export function resolveClientPath(client, options = {}) {
+  const id = String(client || '').trim().toLowerCase();
+  if (DISALLOWED_CLIENTS.has(id) || !ALLOWED_CLIENTS.includes(id)) {
+    throw new Error(`Unsupported or disallowed AI client: ${client}`);
+  }
+  if (options.configPath) return path.resolve(options.configPath);
+  const home = options.homeDir || os.homedir();
+  const platform = options.platform || process.platform;
+  const appData = options.appData || process.env['APPDATA'] || path.join(home, 'AppData', 'Roaming');
+
+  switch (id) {
+    case 'antigravity':
+      return path.join(home, '.gemini', 'config', 'mcp_config.json');
+    case 'gemini':
+      return path.join(home, '.gemini', 'settings.json');
+    case 'opencode':
+      return path.join(home, '.config', 'opencode', 'opencode.json');
+    case 'devin':
+      return path.join(home, '.config', 'devin', 'mcp.json');
+    case 'goose':
+      return path.join(home, '.config', 'goose', 'config.yaml');
+    case 'zed':
+      return path.join(home, '.config', 'zed', 'settings.json');
+    case 'claude':
+      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+      if (platform === 'win32') return path.join(appData, 'Claude', 'claude_desktop_config.json');
+      return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+    case 'copilot':
+      return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
+  }
+}
+
+export function stripJsoncComments(source) {
+  let out = '';
+  let inStr = false;
+  let quote = '';
+  let escaped = false;
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) inStr = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = true;
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n') i++;
+      if (i < source.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  // Remove trailing commas outside strings
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function entryForJsonClient(client, mcpUrl) {
+  switch (client) {
+    case 'antigravity':
+      return { rootKey: 'mcpServers', value: { serverUrl: mcpUrl } };
+    case 'gemini':
+      return { rootKey: 'mcpServers', value: { httpUrl: mcpUrl } };
+    case 'opencode':
+      return { rootKey: 'mcp', value: { type: 'remote', url: mcpUrl, oauth: {} } };
+    case 'devin':
+      return { rootKey: 'mcpServers', value: { url: mcpUrl } };
+    case 'zed':
+      return { rootKey: 'context_servers', value: { url: mcpUrl } };
+    case 'claude':
+      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
+    case 'copilot':
+      return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
+    default:
+      throw new Error(`No JSON schema for ${client}`);
+  }
+}
+
+export function mergeJsonConfig(existingText, client, mcpUrl, uninstall = false) {
+  const cleaned = existingText && existingText.trim() ? stripJsoncComments(existingText) : '{}';
+  const parsed = JSON.parse(cleaned);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid JSON root object for ${client}`);
+  }
+  const { rootKey, value } = entryForJsonClient(client, mcpUrl || 'https://example.workers.dev/mcp');
+  const next = { ...parsed };
+  const section = next[rootKey] && typeof next[rootKey] === 'object' && !Array.isArray(next[rootKey]) ? { ...next[rootKey] } : {};
+  if (uninstall) {
+    delete section['mailadriel'];
+  } else {
+    section['mailadriel'] = value;
+  }
+  next[rootKey] = section;
+  return `${JSON.stringify(next, null, 2)}\n`;
+}
+
+export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
+  const lines = existingText ? existingText.replace(/\r\n/g, '\n').split('\n') : [];
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+
+  const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
+  if (extIdx === -1) {
+    if (uninstall) return `${lines.join('\n')}${lines.length ? '\n' : ''}`;
+    const block = [
+      'extensions:',
+      '  mailadriel:',
+      '    type: streamable_http',
+      `    uri: ${mcpUrl}`,
+      '    enabled: true',
+    ];
+    return `${[...lines, ...block].join('\n')}\n`;
+  }
+
+  let extEnd = extIdx + 1;
+  while (extEnd < lines.length && (/^\s+/.test(lines[extEnd]) || lines[extEnd].trim() === '' || lines[extEnd].trimStart().startsWith('#'))) {
+    extEnd++;
+  }
+
+  const section = lines.slice(extIdx + 1, extEnd);
+  const filtered = [];
+  let skipping = false;
+  for (const line of section) {
+    if (/^  [a-zA-Z0-9_-]+:/.test(line)) {
+      skipping = line.startsWith('  mailadriel:');
+      if (skipping) continue;
+    } else if (skipping && (/^    /.test(line) || line.trim() === '')) {
+      continue;
+    } else {
+      skipping = false;
+    }
+    filtered.push(line);
+  }
+
+  const addition = uninstall
+    ? []
+    : ['  mailadriel:', '    type: streamable_http', `    uri: ${mcpUrl}`, '    enabled: true'];
+
+  const out = [...lines.slice(0, extIdx + 1), ...filtered, ...addition, ...lines.slice(extEnd)];
+  return `${out.join('\n')}\n`;
+}
+
+function assertNoSymlink(filePath) {
+  const parent = path.dirname(filePath);
+  for (const candidate of [parent, filePath]) {
+    try {
+      const stat = fs.lstatSync(candidate);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Refusing symlink target or parent: ${candidate}`);
+      }
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') continue;
+      throw err;
+    }
+  }
+}
+
+function atomicWriteSecretSafe(filePath, content) {
+  assertNoSymlink(filePath);
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertNoSymlink(filePath);
+
+  let backupPath = null;
+  if (fs.existsSync(filePath)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    backupPath = `${filePath}.${stamp}.bak`;
+    fs.copyFileSync(filePath, backupPath);
+    fs.chmodSync(backupPath, 0o600);
+  }
+
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, { mode: 0o600, encoding: 'utf8' });
+  fs.chmodSync(tmpPath, 0o600);
+  fs.renameSync(tmpPath, filePath);
+  return { backupPath };
+}
+
+export function connectClient(client, mcpUrl, options = {}) {
+  const validUrl = validateMcpUrl(mcpUrl);
+  const filePath = resolveClientPath(client, options);
+  const existing = fs.existsSync(filePath) ? (assertNoSymlink(filePath), fs.readFileSync(filePath, 'utf8')) : '';
+  const content = client === 'goose'
+    ? mergeGooseYaml(existing, validUrl, false)
+    : mergeJsonConfig(existing, client, validUrl, false);
+
+  if (options.dryRun) {
+    return { ok: true, dryRun: true, client, path: filePath, mcpUrl: validUrl, content };
+  }
+  const { backupPath } = atomicWriteSecretSafe(filePath, content);
+  return { ok: true, dryRun: false, client, path: filePath, mcpUrl: validUrl, backupPath, content };
+}
+
+export function uninstallClient(client, options = {}) {
+  const filePath = resolveClientPath(client, options);
+  if (!fs.existsSync(filePath)) {
+    return { ok: true, dryRun: Boolean(options.dryRun), client, path: filePath, changed: false };
+  }
+  assertNoSymlink(filePath);
+  const existing = fs.readFileSync(filePath, 'utf8');
+  const content = client === 'goose'
+    ? mergeGooseYaml(existing, '', true)
+    : mergeJsonConfig(existing, client, '', true);
+
+  if (options.dryRun) {
+    return { ok: true, dryRun: true, client, path: filePath, changed: existing !== content, content };
+  }
+  const { backupPath } = atomicWriteSecretSafe(filePath, content);
+  return { ok: true, dryRun: false, client, path: filePath, changed: existing !== content, backupPath, content };
+}
+
+function parseArgs(argv) {
+  const opts = { clients: [], url: '', configPath: '', dryRun: false, uninstall: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--client' && argv[i + 1]) opts.clients.push(argv[++i]);
+    else if (a === '--url' && argv[i + 1]) opts.url = argv[++i];
+    else if (a === '--config' && argv[i + 1]) opts.configPath = argv[++i];
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--uninstall') opts.uninstall = true;
+  }
+  return opts;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const opts = parseArgs(process.argv.slice(2));
+  const rawTargets = opts.clients.length ? opts.clients : ['antigravity'];
+  const targets = rawTargets.includes('all') ? [...ALLOWED_CLIENTS] : rawTargets;
+  const results = targets.map((c) => (
+    opts.uninstall
+      ? uninstallClient(c, { configPath: opts.configPath || undefined, dryRun: opts.dryRun })
+      : connectClient(c, opts.url, { configPath: opts.configPath || undefined, dryRun: opts.dryRun })
+  ));
+  process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+}
