@@ -13,7 +13,7 @@ const accounts = onlyId
   : identity.imapAccounts;
 
 if (accounts.length === 0) {
-  console.error('No matching IMAP accounts configured in ~/.mailhub/config.json (or MAILHUB_CONFIG).');
+  console.error('No matching IMAP accounts configured in ~/.mailadriel/config.json (or MAILADRIEL_CONFIG).');
   process.exit(1);
 }
 void args;

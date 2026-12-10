@@ -4,7 +4,7 @@ export type SenderClass =
 
 export type UnsubTier = 'A' | 'B' | 'C' | 'D';
 
-export type CoachMove =
+type CoachMove =
   | 'yes' | 'no' | 'redirect' | 'delay' | 'delegate' | 'boundary';
 
 export const COACH_MOVES: readonly CoachMove[] =

@@ -2,8 +2,33 @@
  {
   "id": "issues.open_bugs",
   "params": {
-   "comment": "project_title names the board the projects tab and the triage map's card step read: Mailhub, org project 14.",
-   "project_title": "Mailhub"
+   "comment": "project_title names the board the projects tab and the triage map's card step read: Mailadriel, org project 14.",
+   "repo": "Colorado-Startups/mailadriel",
+   "project_title": "Mailadriel",
+   "project_columns": [
+    "Ideas",
+    "Next",
+    "Doing",
+    "Done"
+   ]
   }
+ },
+ {
+  "id": "issues.area_labeled",
+  "params": {
+   "area_labels": [
+    "accessibility",
+    "ci",
+    "code",
+    "design",
+    "documentation",
+    "security"
+   ]
+  }
+ },
+ {
+  "id": "security.claude_review_share",
+  "drop": true,
+  "goal_source": "Off: this repo uses independent pr-reviewer subagent reviews at head SHA rather than the paid Claude GitHub App review bot (zero-overage policy)."
  }
 ]

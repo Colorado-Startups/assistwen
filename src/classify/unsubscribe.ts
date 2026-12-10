@@ -1,11 +1,11 @@
 import type { Headers, UnsubTier } from './types.ts';
 import { domainOf, orgDomain, earliestAuthResults, authPasses } from './headers.ts';
 
-/** Configure exclusions in ~/.mailhub/config.json rather than hardcoding addresses in source. */
-export const DEFAULT_NEVER_UNSUBSCRIBE: readonly string[] = [];
-export const DEFAULT_SPAM_FLAGGED: readonly string[] = [];
+/** Configure exclusions in ~/.mailadriel/config.json rather than hardcoding addresses in source. */
+const DEFAULT_NEVER_UNSUBSCRIBE: readonly string[] = [];
+const DEFAULT_SPAM_FLAGGED: readonly string[] = [];
 
-export interface UnsubResolution {
+interface UnsubResolution {
   tier: UnsubTier;
   /** Set only for A (https POST) or B (mailto). */
   target?: string;

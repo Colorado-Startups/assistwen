@@ -1,12 +1,12 @@
 {
- "comment": "Mailhub's Process page config and the repo's maps file (Bastion actions/pages/action.yml; maps: pages/maps/README.md), engine v7.2.0. No deploy map: Mailhub ships no deployment. Triage keeps its card step: a feature is a card on the Mailhub board, project 14. The guard map comes from the Claudius pack that quality/config.json pins. The Process page draws build, ci and testing; the Claude tabs are on the Quality page.",
+ "comment": "Mailadriel's Process page config and the repo's maps file (Bastion actions/pages/action.yml; maps: pages/maps/README.md), engine v7.2.0. Triage keeps its card step: a feature is a card on the Mailadriel board, project 14.",
  "repos": [
-  "mailhub"
+  "mailadriel"
  ],
  "docs": {
   "maps": "quality/process/config.json"
  },
- "repo_url": "https://github.com/Colorado-Startups/mailhub/blob/main",
+ "repo_url": "https://github.com/Colorado-Startups/mailadriel/blob/main",
  "maps": [
   {
    "use": "delivery"
@@ -41,8 +41,8 @@
   "ci",
   "testing"
  ],
- "heading": "mailhub",
- "collector": "Git Crafter actions/pages",
+ "heading": "mailadriel",
+ "collector": "Bastion actions/pages",
  "nav": [
   {
    "href": "index.html",

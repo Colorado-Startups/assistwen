@@ -22,7 +22,7 @@ export interface IdentityConfig {
   coaches: Readonly<Record<string, string>>;
 }
 
-export const EMPTY_IDENTITY_CONFIG: IdentityConfig = {
+const EMPTY_IDENTITY_CONFIG: IdentityConfig = {
   publicAddress: '',
   protectedLogins: [],
   ownAddresses: [],
@@ -33,8 +33,8 @@ export const EMPTY_IDENTITY_CONFIG: IdentityConfig = {
   coaches: {},
 };
 
-export function defaultConfigPath(): string {
-  return process.env['MAILHUB_CONFIG'] ?? join(homedir(), '.mailhub', 'config.json');
+function defaultConfigPath(): string {
+  return process.env['MAILADRIEL_CONFIG'] ?? process.env['MAILHUB_CONFIG'] ?? join(homedir(), '.mailadriel', 'config.json');
 }
 
 function expandHome(p: string): string {

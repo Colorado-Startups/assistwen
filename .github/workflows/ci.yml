@@ -1,8 +1,5 @@
 name: ci
 
-# Calls the Git Crafter ci-standard workflow by its repo's new name, SoulCraft-Org/bastion
-# (a reusable workflow does not follow a repo rename), on GitHub-hosted runners,
-# pinned by full commit SHA and updated weekly by Dependabot.
 on:
   pull_request:
   push:
@@ -20,5 +17,24 @@ jobs:
     uses: SoulCraft-Org/bastion/.github/workflows/ci-standard.yml@feedd40e028a73d4eca485d455bdd20b8fa21a5a # v7.2.0
     with:
       node-version: "26"
-      short: node --test "test/**/*.test.ts"
-      standard: npm run typecheck && npm test
+      paths: |
+        src/**
+        bin/**
+        test/**
+        coaches/**
+        tools/**
+        worker/**
+        game/**
+        plugin/**
+        package.json
+        package-lock.json
+        tsconfig.json
+        knip.json
+        .github/workflows/ci.yml
+      short: |
+        python3 -I tools/check_dashes.py
+        node --test "test/**/*.test.ts"
+      standard: |
+        python3 -I tools/check_dashes.py
+        npm run typecheck
+        npm test

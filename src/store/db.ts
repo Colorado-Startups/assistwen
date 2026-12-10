@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const DB_PATH = join(HERE, '..', '..', 'data', 'mail.db');
+const DB_PATH = join(HERE, '..', '..', 'data', 'mail.db');
 
 export type DB = DatabaseSync;
 

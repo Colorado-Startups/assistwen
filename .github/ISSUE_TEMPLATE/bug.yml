@@ -1,0 +1,16 @@
+name: Bug report
+description: Report a broken check, sync connector, MCP payload, or Mirror Spire game issue
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What broke
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true

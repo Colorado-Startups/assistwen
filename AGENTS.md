@@ -1,4 +1,4 @@
-# Mailhub
+# Mailadriel
 
 Instructions for every coding agent in this repository. OpenCode reads this file, and Claude Code reads it through `CLAUDE.md`.
 

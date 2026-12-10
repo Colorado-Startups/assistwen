@@ -1,0 +1,10 @@
+name: Feature request
+description: Propose a Mirror Spire mechanic, Workspace adapter, MCP tool, or skill improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Outcome and visual flow
+    validations:
+      required: true
