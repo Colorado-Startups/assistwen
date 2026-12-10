@@ -10,7 +10,7 @@ flowchart LR
     W["worker/ ($0 DO + /mcp)"]
     H["game/public/ (Sunlit HUD <15 KB)"]
   end
-  subgraph PRO["Colorado-Startups/mailadriel-pro ($99 Stores)"]
+  subgraph PRO["Colorado-Startups/mailadriel-pro (Store App)"]
     T["Tauri 2 Mac + Windows App"]
     Q["5-Quest Setup + Wax Seal Window"]
   end

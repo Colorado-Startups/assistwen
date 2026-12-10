@@ -13,9 +13,9 @@ flowchart LR
 
 | Page | Covers |
 |---|---|
-| [Architecture](Architecture) | Tripartite OSS/Pro/Personal split, SQLite DO seam, read+propose MCP invariants |
-| [Mirror Spire Game](Mirror-Spire-Game) | 5-Card Intent Hands, Balatro combos, 3-Chip Chrono-Grid, Drive Compass, 6 Ranks |
-| [Workspace Connectors](Workspace-Connectors) | Google Workspace PKCE, Microsoft 365 Graph delta/`createUploadSession`, Apple iCloud CalDAV |
-| [Cloudflare and MCP](Cloudflare-and-MCP) | `$0` Free Workers + 1 SQLite Durable Object, WebSocket Hibernation, Streamable HTTP `/mcp` |
-| [AI Desktop Setup](AI-Desktop-Setup) | Canonical 8 allowed AI Desktop Apps (`connect-ai.mjs` + sandboxed ZIP) |
-| [Troubleshooting](Troubleshooting) | Dash checks, privacy gate, CASA exemption, sandbox compose, and board/issue flow |
+| [Architecture](Architecture.md) | Tripartite OSS/Pro/Personal split, SQLite DO seam, read+propose MCP invariants |
+| [Mirror Spire Game](Mirror-Spire-Game.md) | 5-Card Intent Hands, Balatro combos, 3-Chip Chrono-Grid, Drive Compass, 6 Ranks |
+| [Workspace Connectors](Workspace-Connectors.md) | Google Workspace PKCE, Microsoft 365 Graph delta/`createUploadSession`, Apple iCloud CalDAV |
+| [Cloudflare and MCP](Cloudflare-and-MCP.md) | `$0` Free Workers + 1 SQLite Durable Object, WebSocket Hibernation, Streamable HTTP `/mcp` |
+| [AI Desktop Setup](AI-Desktop-Setup.md) | Canonical 8 allowed AI Desktop Apps (`connect-ai.mjs` + sandboxed ZIP) |
+| [Troubleshooting](Troubleshooting.md) | Dash checks, privacy gate, CASA exemption, sandbox compose, and board/issue flow |

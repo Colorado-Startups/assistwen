@@ -37,7 +37,7 @@ flowchart LR
 | **Project Board** | [Board #14: Mailadriel](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/mailadriel/issues) |
 | **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/mailadriel/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
-| **Store Companion** | Private `$99` Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/mailadriel-pro` |
+| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/mailadriel-pro` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
 ## Quickstart
