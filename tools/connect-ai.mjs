@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Configure any of the 8 allowed AI Desktop Apps for Mailadriel Remote /mcp (OAuth 2.1 DCR + PKCE S256).
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,23 @@ export const ALLOWED_CLIENTS = Object.freeze([
 ]);
 
 const DISALLOWED_CLIENTS = new Set(['openai', 'chatgpt', 'grok', 'xai']);
-const BLOCKED_HOSTS = new Set(['api.openai.com', 'chatgpt.com', 'api.x.ai', 'grok.com']);
+const BLOCKED_DOMAINS = ['openai.com', 'chatgpt.com', 'x.ai', 'grok.com'];
+
+function isPrivateOrLoopbackHost(host) {
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  const bare = host.replace(/^\[|\]$/g, '');
+  if (bare === '::1' || bare.startsWith('fc') || bare.startsWith('fd') || bare.startsWith('fe80:')) return true;
+  const parts = bare.split('.');
+  if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p) && Number(p) <= 255)) {
+    const [a, b] = parts.map(Number);
+    if (a === 127 || a === 10 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function validateMcpUrl(rawUrl) {
   let u;
@@ -30,19 +47,30 @@ export function validateMcpUrl(rawUrl) {
   }
   if (u.protocol !== 'https:') throw new Error('MCP endpoint must use https://');
   if (u.username || u.password) throw new Error('MCP endpoint URL must not include credentials');
-  const host = u.hostname.toLowerCase();
-  if (host.endsWith('.cn') || BLOCKED_HOSTS.has(host)) {
-    throw new Error(`Disallowed MCP host: ${host}`);
+  const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+  if (
+    !host ||
+    host.endsWith('.cn') ||
+    isPrivateOrLoopbackHost(host) ||
+    BLOCKED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))
+  ) {
+    throw new Error(`Disallowed MCP host: ${host || 'empty'}`);
   }
+  const port = u.port ? `:${u.port}` : '';
   const cleanPath = u.pathname === '/' ? '/mcp' : u.pathname.endsWith('/mcp') ? u.pathname : `${u.pathname.replace(/\/+$/, '')}/mcp`;
-  return `${u.origin}${cleanPath}`;
+  return `https://${host}${port}${cleanPath}`;
 }
 
-export function resolveClientPath(client, options = {}) {
+export function normalizeClient(client) {
   const id = String(client || '').trim().toLowerCase();
   if (DISALLOWED_CLIENTS.has(id) || !ALLOWED_CLIENTS.includes(id)) {
     throw new Error(`Unsupported or disallowed AI client: ${client}`);
   }
+  return id;
+}
+
+export function resolveClientPath(client, options = {}) {
+  const id = normalizeClient(client);
   if (options.configPath) return path.resolve(options.configPath);
   const home = options.homeDir || os.homedir();
   const platform = options.platform || process.platform;
@@ -71,7 +99,7 @@ export function resolveClientPath(client, options = {}) {
 }
 
 export function stripJsoncComments(source) {
-  let out = '';
+  let noComments = '';
   let inStr = false;
   let quote = '';
   let escaped = false;
@@ -80,7 +108,7 @@ export function stripJsoncComments(source) {
     const ch = source[i];
     const next = source[i + 1];
     if (inStr) {
-      out += ch;
+      noComments += ch;
       if (escaped) { escaped = false; continue; }
       if (ch === '\\') { escaped = true; continue; }
       if (ch === quote) inStr = false;
@@ -89,12 +117,12 @@ export function stripJsoncComments(source) {
     if (ch === '"' || ch === "'") {
       inStr = true;
       quote = ch;
-      out += ch;
+      noComments += ch;
       continue;
     }
     if (ch === '/' && next === '/') {
       while (i < source.length && source[i] !== '\n') i++;
-      if (i < source.length) out += '\n';
+      if (i < source.length) noComments += '\n';
       continue;
     }
     if (ch === '/' && next === '*') {
@@ -103,10 +131,36 @@ export function stripJsoncComments(source) {
       i += 1;
       continue;
     }
-    out += ch;
+    noComments += ch;
   }
-  // Remove trailing commas outside strings
-  return out.replace(/,\s*([}\]])/g, '$1');
+
+  // Strip trailing commas ONLY outside string literals.
+  let clean = '';
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (inStr) {
+      clean += ch;
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) inStr = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = true;
+      quote = ch;
+      clean += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (noComments[j] === '}' || noComments[j] === ']') continue;
+    }
+    clean += ch;
+  }
+  return clean;
 }
 
 function entryForJsonClient(client, mcpUrl) {
@@ -131,12 +185,13 @@ function entryForJsonClient(client, mcpUrl) {
 }
 
 export function mergeJsonConfig(existingText, client, mcpUrl, uninstall = false) {
+  const id = normalizeClient(client);
   const cleaned = existingText && existingText.trim() ? stripJsoncComments(existingText) : '{}';
   const parsed = JSON.parse(cleaned);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`Invalid JSON root object for ${client}`);
+    throw new Error(`Invalid JSON root object for ${id}`);
   }
-  const { rootKey, value } = entryForJsonClient(client, mcpUrl || 'https://example.workers.dev/mcp');
+  const { rootKey, value } = entryForJsonClient(id, mcpUrl || 'https://example.workers.dev/mcp');
   const next = { ...parsed };
   const section = next[rootKey] && typeof next[rootKey] === 'object' && !Array.isArray(next[rootKey]) ? { ...next[rootKey] } : {};
   if (uninstall) {
@@ -152,7 +207,7 @@ export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
   const lines = existingText ? existingText.replace(/\r\n/g, '\n').split('\n') : [];
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
 
-  const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
+  const extIdx = lines.findIndex((l) => /^extensions:\s*(\{\}\s*)?(#.*)?$/.test(l));
   if (extIdx === -1) {
     if (uninstall) return `${lines.join('\n')}${lines.length ? '\n' : ''}`;
     const block = [
@@ -189,7 +244,10 @@ export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
     ? []
     : ['  mailadriel:', '    type: streamable_http', `    uri: ${mcpUrl}`, '    enabled: true'];
 
-  const out = [...lines.slice(0, extIdx + 1), ...filtered, ...addition, ...lines.slice(extEnd)];
+  const combined = [...filtered, ...addition];
+  const hasEntries = combined.some((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
+  const headerLine = hasEntries ? 'extensions:' : 'extensions: {}';
+  const out = [...lines.slice(0, extIdx), headerLine, ...(hasEntries ? combined : []), ...lines.slice(extEnd)];
   return `${out.join('\n')}\n`;
 }
 
@@ -222,44 +280,46 @@ function atomicWriteSecretSafe(filePath, content) {
     fs.chmodSync(backupPath, 0o600);
   }
 
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, content, { mode: 0o600, encoding: 'utf8' });
+  const tmpPath = `${filePath}.tmp.${crypto.randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(tmpPath, content, { flag: 'wx', mode: 0o600, encoding: 'utf8' });
   fs.chmodSync(tmpPath, 0o600);
   fs.renameSync(tmpPath, filePath);
   return { backupPath };
 }
 
 export function connectClient(client, mcpUrl, options = {}) {
+  const id = normalizeClient(client);
   const validUrl = validateMcpUrl(mcpUrl);
-  const filePath = resolveClientPath(client, options);
+  const filePath = resolveClientPath(id, options);
   const existing = fs.existsSync(filePath) ? (assertNoSymlink(filePath), fs.readFileSync(filePath, 'utf8')) : '';
-  const content = client === 'goose'
+  const content = id === 'goose'
     ? mergeGooseYaml(existing, validUrl, false)
-    : mergeJsonConfig(existing, client, validUrl, false);
+    : mergeJsonConfig(existing, id, validUrl, false);
 
   if (options.dryRun) {
-    return { ok: true, dryRun: true, client, path: filePath, mcpUrl: validUrl, content };
+    return { ok: true, dryRun: true, client: id, path: filePath, mcpUrl: validUrl, content };
   }
   const { backupPath } = atomicWriteSecretSafe(filePath, content);
-  return { ok: true, dryRun: false, client, path: filePath, mcpUrl: validUrl, backupPath, content };
+  return { ok: true, dryRun: false, client: id, path: filePath, mcpUrl: validUrl, backupPath, content };
 }
 
 export function uninstallClient(client, options = {}) {
-  const filePath = resolveClientPath(client, options);
+  const id = normalizeClient(client);
+  const filePath = resolveClientPath(id, options);
   if (!fs.existsSync(filePath)) {
-    return { ok: true, dryRun: Boolean(options.dryRun), client, path: filePath, changed: false };
+    return { ok: true, dryRun: Boolean(options.dryRun), client: id, path: filePath, changed: false };
   }
   assertNoSymlink(filePath);
   const existing = fs.readFileSync(filePath, 'utf8');
-  const content = client === 'goose'
+  const content = id === 'goose'
     ? mergeGooseYaml(existing, '', true)
-    : mergeJsonConfig(existing, client, '', true);
+    : mergeJsonConfig(existing, id, '', true);
 
   if (options.dryRun) {
-    return { ok: true, dryRun: true, client, path: filePath, changed: existing !== content, content };
+    return { ok: true, dryRun: true, client: id, path: filePath, changed: existing !== content, content };
   }
   const { backupPath } = atomicWriteSecretSafe(filePath, content);
-  return { ok: true, dryRun: false, client, path: filePath, changed: existing !== content, backupPath, content };
+  return { ok: true, dryRun: false, client: id, path: filePath, changed: existing !== content, backupPath, content };
 }
 
 function parseArgs(argv) {
@@ -275,7 +335,15 @@ function parseArgs(argv) {
   return opts;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+const isMain = Boolean(process.argv[1]) && (() => {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const rawTargets = opts.clients.length ? opts.clients : ['antigravity'];
   const targets = rawTargets.includes('all') ? [...ALLOWED_CLIENTS] : rawTargets;

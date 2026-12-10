@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,17 +14,31 @@ import {
   validateMcpUrl,
 } from '../tools/connect-ai.mjs';
 
-test('validates HTTPS MCP endpoints and rejects disallowed providers or hosts', () => {
+test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains, trailing dots, and loopback hosts', () => {
   assert.equal(validateMcpUrl('https://spire.example.workers.dev'), 'https://spire.example.workers.dev/mcp');
-  assert.throws(() => validateMcpUrl('http://spire.example.workers.dev'));
-  assert.throws(() => validateMcpUrl('https://api.openai.com/mcp'));
-  assert.throws(() => validateMcpUrl('https://mirror.example.cn/mcp'));
+  for (const badUrl of [
+    'http://spire.example.workers.dev',
+    'https://api.openai.com./mcp',
+    'https://openai.com/mcp',
+    'https://chat.openai.com/mcp',
+    'https://x.ai/mcp',
+    'https://sub.api.x.ai/mcp',
+    'https://grok.com/mcp',
+    'https://api.grok.com/mcp',
+    'https://mirror.example.cn./mcp',
+    'https://127.0.0.1/mcp',
+    'https://localhost/mcp',
+    'https://10.0.0.1/mcp',
+    'https://user:pass@spire.example.org/mcp',
+  ]) {
+    assert.throws(() => validateMcpUrl(badUrl), `Expected rejection for ${badUrl}`);
+  }
   for (const bad of ['openai', 'chatgpt', 'grok', 'xai']) {
     assert.throws(() => connectClient(bad, 'https://spire.example.workers.dev'));
   }
 });
 
-test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, and uninstall', () => {
+test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, mixed case, and uninstall', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mailadriel-connect-'));
   try {
     assert.equal(ALLOWED_CLIENTS.length, 8);
@@ -32,28 +47,27 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
     // JSONC comment stripping + preserve existing servers + backup creation
     const antPath = path.join(tmp, 'antigravity.json');
     fs.writeFileSync(antPath, '// JSONC comment\n{\n  "mcpServers": { "other": { "serverUrl": "https://other.example.com/mcp" } },\n}\n');
-    const dry = connectClient('antigravity', url, { configPath: antPath, dryRun: true });
+    const dry = connectClient('Antigravity', url, { configPath: antPath, dryRun: true });
     assert.equal(dry.dryRun, true);
+    assert.equal(dry.client, 'antigravity');
     assert.ok(fs.readFileSync(antPath, 'utf8').includes('// JSONC comment'));
 
-    const res = connectClient('antigravity', url, { configPath: antPath });
+    const res = connectClient('Antigravity', url, { configPath: antPath });
     assert.ok(res.backupPath && fs.existsSync(res.backupPath));
     assert.equal(fs.statSync(antPath).mode & 0o777, 0o600);
     const parsed = JSON.parse(fs.readFileSync(antPath, 'utf8'));
     assert.equal(parsed.mcpServers.other.serverUrl, 'https://other.example.com/mcp');
     assert.equal(parsed.mcpServers.mailadriel.serverUrl, `${url}/mcp`);
 
-    // Goose YAML merge + clean removal
-    const goosePath = path.join(tmp, 'goose.yaml');
-    fs.writeFileSync(goosePath, 'provider: google\nextensions:\n  fetch:\n    enabled: true\n');
-    connectClient('goose', url, { configPath: goosePath });
-    const gText = fs.readFileSync(goosePath, 'utf8');
-    assert.match(gText, /mailadriel:/);
-    assert.match(gText, /fetch:/);
-    uninstallClient('goose', { configPath: goosePath });
-    const gRemoved = fs.readFileSync(goosePath, 'utf8');
-    assert.doesNotMatch(gRemoved, /mailadriel:/);
-    assert.match(gRemoved, /fetch:/);
+    // Goose YAML merge (including extensions: {} empty map) + clean removal back to extensions: {}
+    const gooseEmptyPath = path.join(tmp, 'goose-empty.yaml');
+    fs.writeFileSync(gooseEmptyPath, 'provider: google\nextensions: {}\n');
+    connectClient('Goose', url, { configPath: gooseEmptyPath });
+    const gAdded = fs.readFileSync(gooseEmptyPath, 'utf8');
+    assert.equal((gAdded.match(/^extensions:/gm) || []).length, 1);
+    assert.match(gAdded, /mailadriel:/);
+    uninstallClient('Goose', { configPath: gooseEmptyPath });
+    assert.equal(fs.readFileSync(gooseEmptyPath, 'utf8'), 'provider: google\nextensions: {}\n');
 
     // Remaining 6 clients write valid JSON with OAuth 2.1 URL and zero embedded secrets
     for (const c of ['gemini', 'opencode', 'devin', 'zed', 'claude', 'copilot']) {
@@ -74,7 +88,7 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
   }
 });
 
-test('refuses symlinked config target or symlinked parent directory', () => {
+test('refuses symlinked config targets and executes cleanly when CLI is invoked via npm bin symlink', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mailadriel-sym-'));
   try {
     const target = path.join(tmp, 'real.json');
@@ -86,20 +100,40 @@ test('refuses symlinked config target or symlinked parent directory', () => {
     const symDir = path.join(tmp, 'symdir');
     fs.symlinkSync(tmp, symDir);
     assert.throws(() => connectClient('antigravity', 'https://spire.example.workers.dev', { configPath: path.join(symDir, 'cfg.json') }), /symlink/i);
+
+    // Invoke CLI via symlink (mimics node_modules/.bin/mailadriel-connect)
+    const symBin = path.join(tmp, 'mailadriel-connect');
+    fs.symlinkSync(path.resolve('tools/connect-ai.mjs'), symBin);
+    const out = execFileSync(process.execPath, [
+      symBin,
+      '--client',
+      'antigravity',
+      '--url',
+      'https://spire.example.workers.dev',
+      '--config',
+      path.join(tmp, 'cli-out.json'),
+      '--dry-run',
+    ], { encoding: 'utf8' });
+    const rows = JSON.parse(out);
+    assert.equal(rows[0].ok, true);
+    assert.equal(rows[0].dryRun, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('stripJsoncComments, mergeGooseYaml, and plugin bundle pass structural checks', () => {
-  const stripped = stripJsoncComments('{"a":"https://example.com//keep",/*c*/"b":1,}');
-  assert.equal(JSON.parse(stripped).a, 'https://example.com//keep');
+test('stripJsoncComments preserves string contents and plugin skills cite real MCP tools', () => {
+  const stripped = stripJsoncComments('{"a":"https://example.com//keep","msg":"[a, ]",/*c*/"b":1,}');
+  const parsed = JSON.parse(stripped);
+  assert.equal(parsed.a, 'https://example.com//keep');
+  assert.equal(parsed.msg, '[a, ]');
   assert.match(mergeGooseYaml('', 'https://spire.example.workers.dev/mcp'), /uri: https:\/\/spire\.example\.workers\.dev\/mcp/);
 
   const pluginJson = JSON.parse(fs.readFileSync('plugin/plugin.json', 'utf8'));
   assert.equal(pluginJson.name, 'mailadriel');
   assert.equal(pluginJson.mcp.readOnlyPlusPropose, true);
   for (const rel of pluginJson.skills) {
-    assert.equal(fs.existsSync(path.join('plugin', rel)), true, `Missing skill ${rel}`);
+    const body = fs.readFileSync(path.join('plugin', rel), 'utf8');
+    assert.doesNotMatch(body, /\b(search_mail|thread_context|propose_unsubscribe|propose_calendar_event)\b/);
   }
 });

@@ -10,6 +10,7 @@ export const ALLOWED_CLIENTS: readonly [
   'copilot',
 ];
 
+export function normalizeClient(client: string): string;
 export function validateMcpUrl(rawUrl: string): string;
 export function stripJsoncComments(source: string): string;
 export function mergeGooseYaml(existingText: string, mcpUrl: string, uninstall?: boolean): string;
