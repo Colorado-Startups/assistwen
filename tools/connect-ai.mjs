@@ -27,7 +27,9 @@ function isPrivateOrLoopbackHost(host) {
     return true;
   }
   const bare = host.replace(/^\[|\]$/g, '');
-  if (bare === '::1' || bare.startsWith('fc') || bare.startsWith('fd') || bare.startsWith('fe80:')) return true;
+  if (bare.includes(':') && (bare === '::1' || bare === '::' || bare.startsWith('fc') || bare.startsWith('fd') || bare.startsWith('fe80:') || bare.startsWith('::ffff:'))) {
+    return true;
+  }
   const parts = bare.split('.');
   if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p) && Number(p) <= 255)) {
     const [a, b] = parts.map(Number);

@@ -16,6 +16,8 @@ import {
 
 test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains, trailing dots, and loopback hosts', () => {
   assert.equal(validateMcpUrl('https://spire.example.workers.dev'), 'https://spire.example.workers.dev/mcp');
+  assert.equal(validateMcpUrl('https://fc-spire.example.workers.dev'), 'https://fc-spire.example.workers.dev/mcp');
+  assert.equal(validateMcpUrl('https://fd-mail.example.workers.dev'), 'https://fd-mail.example.workers.dev/mcp');
   for (const badUrl of [
     'http://spire.example.workers.dev',
     'https://api.openai.com./mcp',
@@ -27,6 +29,7 @@ test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains
     'https://api.grok.com/mcp',
     'https://mirror.example.cn./mcp',
     'https://127.0.0.1/mcp',
+    'https://[::1]/mcp',
     'https://localhost/mcp',
     'https://10.0.0.1/mcp',
     'https://user:pass@spire.example.org/mcp',
