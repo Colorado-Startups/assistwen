@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: Apache-2.0
+// Streamable HTTP /mcp JSON-RPC 2.0 handler over portable Sql storage.
+// Strictly read + propose-only: stages plain-text proposals in approval_queue, never sends or mutates mail.
+
+import type { Sql } from '../../src/store/sql.ts';
+import { enqueueApproval, listCalendarWindow, threadKeyFor } from '../../src/store/messages.ts';
+import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest } from '../../src/attachments/scrolls.ts';
+import { suggestThreeSlots, buildEventProposalFromThread } from '../../src/calendar/chrono.ts';
+import { rankForClarity, rankProgressFraction } from '../../src/game/mailadriel-model.ts';
+
+export interface McpToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+type ToolHandler = (sql: Sql, args: Record<string, unknown>) => Promise<unknown> | unknown;
+
+interface RegisteredTool {
+  readonly spec: McpToolSpec;
+  readonly handler: ToolHandler;
+}
+
+const REGISTRY: RegisteredTool[] = [];
+
+function registerTool(
+  name: string,
+  spec: Omit<McpToolSpec, 'name'>,
+  handler: ToolHandler,
+): void {
+  REGISTRY.push({ spec: { name, ...spec }, handler });
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const buf = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+registerTool('search_messages', {
+  description: 'Full-text FTS5 search over indexed plain-text headers and message bodies.',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string' }, limit: { type: 'number' } },
+    required: ['query'],
+  },
+}, (sql, args) => {
+  const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+  if (!query) throw new Error('query is required');
+  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+  return sql.all(
+    `SELECT m.message_id, m.account_id, m.from_addr, m.subject, m.date, m.folder,
+            m.sender_class, snippet(messages_fts, 1, '[', ']', '...', 20) AS snip
+     FROM messages_fts f JOIN messages m ON m.id = f.rowid
+     WHERE messages_fts MATCH ?
+     ORDER BY rank LIMIT ?`,
+    query,
+    limit,
+  );
+});
+
+registerTool('sender_history', {
+  description: 'Return correspondence history for one email address across indexed accounts.',
+  inputSchema: {
+    type: 'object',
+    properties: { address: { type: 'string' }, limit: { type: 'number' } },
+    required: ['address'],
+  },
+}, (sql, args) => {
+  const addr = typeof args['address'] === 'string' ? args['address'].trim() : '';
+  if (!addr) throw new Error('address is required');
+  const limit = typeof args['limit'] === 'number' ? Math.min(200, Math.max(1, Math.trunc(args['limit']))) : 50;
+  return sql.all(
+    `SELECT message_id, account_id, from_addr, subject, date, folder, is_from_owner, substr(body_text, 1, 1000) AS excerpt
+     FROM messages WHERE lower(from_addr) = lower(?) OR lower(to_addrs) LIKE lower(?)
+     ORDER BY date ASC LIMIT ?`,
+    addr,
+    `%${addr}%`,
+    limit,
+  );
+});
+
+registerTool('get_thread', {
+  description: 'Fetch all messages in one thread ordered chronologically.',
+  inputSchema: {
+    type: 'object',
+    properties: { threadKey: { type: 'string' } },
+    required: ['threadKey'],
+  },
+}, (sql, args) => {
+  const key = typeof args['threadKey'] === 'string' ? threadKeyFor(args['threadKey']) : '';
+  if (!key) throw new Error('threadKey is required');
+  return sql.all(
+    `SELECT message_id, account_id, from_addr, subject, date, folder, is_from_owner, body_text
+     FROM messages WHERE thread_key = ? ORDER BY date ASC`,
+    key,
+  );
+});
+
+registerTool('list_hand', {
+  description: 'List up to 5 highest-priority inbox items awaiting triage or reply.',
+  inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
+}, (sql, args) => {
+  const limit = typeof args['limit'] === 'number' ? Math.min(25, Math.max(1, Math.trunc(args['limit']))) : 5;
+  return sql.all(
+    `SELECT id, message_id, thread_key, from_addr, subject, date, sender_class, substr(body_text, 1, 600) AS preview
+     FROM messages
+     WHERE is_from_owner = 0 AND folder NOT IN ('Archive', 'Records')
+     ORDER BY CASE WHEN sender_class = 'personal' THEN 0 ELSE 1 END, date DESC
+     LIMIT ?`,
+    limit,
+  );
+});
+
+registerTool('propose_reply', {
+  description: 'Stage a plain-text reply draft into approval_queue behind Wax Seal owner confirmation.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      toAddr: { type: 'string' },
+      subject: { type: 'string' },
+      bodyText: { type: 'string' },
+    },
+    required: ['toAddr', 'subject', 'bodyText'],
+  },
+}, async (sql, args) => {
+  const toAddr = typeof args['toAddr'] === 'string' ? args['toAddr'].trim() : '';
+  const subject = typeof args['subject'] === 'string' ? args['subject'].trim() : '';
+  const bodyText = typeof args['bodyText'] === 'string' ? args['bodyText'] : '';
+  if (!toAddr || !subject || !bodyText) throw new Error('toAddr, subject, and bodyText are required');
+  const id = typeof args['id'] === 'string' && args['id'].trim() ? args['id'].trim() : `rep_${crypto.randomUUID()}`;
+  const payloadText = `To: ${toAddr}\nSubject: ${subject}\n\n${bodyText}`;
+  const digestSha256 = await sha256Hex(payloadText);
+  enqueueApproval(sql, { id, kind: 'reply', title: subject, payloadText, digestSha256 });
+  return { id, state: 'pending', digestSha256, requiresOwnerApproval: true };
+});
+
+registerTool('propose_calendar_slots', {
+  description: 'Suggest 3 conflict-free Chrono Calendar slots and stage a plain-text meeting proposal.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      subject: { type: 'string' },
+      fromAddr: { type: 'string' },
+      ownerAddr: { type: 'string' },
+      windowStart: { type: 'string' },
+      windowEnd: { type: 'string' },
+      durationMinutes: { type: 'number' },
+    },
+    required: ['subject', 'fromAddr', 'ownerAddr', 'windowStart', 'windowEnd'],
+  },
+}, async (sql, args) => {
+  const subject = typeof args['subject'] === 'string' ? args['subject'] : '';
+  const fromAddr = typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '';
+  const ownerAddr = typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '';
+  const windowStart = typeof args['windowStart'] === 'string' ? args['windowStart'] : '';
+  const windowEnd = typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '';
+  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+  const rows = listCalendarWindow(sql, windowStart, windowEnd);
+  const events = rows.map((r) => ({
+    startAt: String(r['start_at']),
+    endAt: String(r['end_at']),
+    busyStatus: String(r['busy_status'] ?? 'busy'),
+  }));
+  const slots = suggestThreeSlots(events, windowStart, windowEnd, duration);
+  if (slots.length === 0) return { slots: [], proposal: null };
+  const proposal = buildEventProposalFromThread({
+    subject,
+    fromAddr,
+    ownerAddr,
+    slot: slots[0]!,
+    existingDayEvents: events,
+  });
+  const id = `cal_${crypto.randomUUID()}`;
+  const payloadText = `Event: ${proposal.title}\nWhen: ${proposal.startAt} to ${proposal.endAt}\nAttendees: ${proposal.attendees.join(', ')}`;
+  const digestSha256 = await sha256Hex(payloadText);
+  enqueueApproval(sql, { id, kind: 'calendar', title: proposal.title, payloadText, digestSha256 });
+  return { id, slots, proposal, state: 'pending', digestSha256 };
+});
+
+registerTool('suggest_scrolls', {
+  description: 'Rank recent Drive Scroll manifests and inspect recipients for external-domain leaks.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      subject: { type: 'string' },
+      bodyText: { type: 'string' },
+      recipientAddrs: { type: 'array', items: { type: 'string' } },
+      ownerOrgDomain: { type: 'string' },
+    },
+    required: ['subject'],
+  },
+}, (sql, args) => {
+  const subject = typeof args['subject'] === 'string' ? args['subject'] : '';
+  const bodyText = typeof args['bodyText'] === 'string' ? args['bodyText'] : '';
+  const recipients = Array.isArray(args['recipientAddrs'])
+    ? args['recipientAddrs'].filter((x): x is string => typeof x === 'string')
+    : [];
+  const ownerOrg = typeof args['ownerOrgDomain'] === 'string' ? args['ownerOrgDomain'] : 'example.com';
+
+  const rows = sql.all<{
+    file_id: string;
+    provider: 'google' | 'onedrive' | 'icloud' | 'local';
+    name: string;
+    mime_type: string;
+    size_bytes: number;
+    modified_at: string;
+    web_url: string | null;
+    shared_external: number;
+  }>('SELECT file_id, provider, name, mime_type, size_bytes, modified_at, web_url, shared_external FROM scroll_manifests ORDER BY modified_at DESC LIMIT 30');
+
+  const scrolls: ScrollManifest[] = rows.map((r) => ({
+    fileId: r.file_id,
+    provider: r.provider,
+    name: r.name,
+    mimeType: r.mime_type,
+    sizeBytes: r.size_bytes,
+    modifiedAt: r.modified_at,
+    ...(r.web_url ? { webUrl: r.web_url } : {}),
+    sharedExternal: Boolean(r.shared_external),
+  }));
+
+  return rankScrollCandidates(scrolls, { subject, bodyText }).map((ranked) => ({
+    ...ranked,
+    leakCheck: detectExternalRecipientLeak(ranked.scroll, recipients, ownerOrg),
+  }));
+});
+
+registerTool('spire_status', {
+  description: 'Return Mirror Spire Clarity XP, Light Rank, endowed progress, and Accuracy Shield count.',
+  inputSchema: { type: 'object', properties: {} },
+}, (sql) => {
+  const row = sql.all<{
+    clarity_xp: number;
+    streak_days: number;
+    accuracy_shield: number;
+    culls_count: number;
+  }>('SELECT clarity_xp, streak_days, accuracy_shield, culls_count FROM game_profile WHERE id = 1')[0];
+  const clarityXp = row?.clarity_xp ?? 0;
+  return {
+    clarityXp,
+    rank: rankForClarity(clarityXp),
+    progressFraction: rankProgressFraction(clarityXp),
+    streakDays: row?.streak_days ?? 1,
+    accuracyShield: row?.accuracy_shield ?? 1,
+    cullsCount: row?.culls_count ?? 0,
+  };
+});
+
+registerTool('list_approvals', {
+  description: 'List pending Wax Seal items awaiting explicit owner confirmation in Mailadriel App.',
+  inputSchema: { type: 'object', properties: {} },
+}, (sql) =>
+  sql.all(
+    "SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue WHERE state IN ('pending', 'sealed') ORDER BY created_at DESC LIMIT 25",
+  ),
+);
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, unknown> | null> {
+  const id = isPlainObject(rpc) ? (rpc['id'] ?? null) : null;
+  if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
+    return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
+  }
+  const method = rpc['method'];
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-03-26',
+        serverInfo: { name: 'mailadriel-spire-mcp', version: '1.0.0' },
+        capabilities: { tools: {} },
+      },
+    };
+  }
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
+  if (method === 'notifications/initialized') return null;
+  if (method === 'tools/list') {
+    return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
+  }
+  if (method === 'tools/call') {
+    const params = rpc['params'];
+    if (!isPlainObject(params) || typeof params['name'] !== 'string') {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } };
+    }
+    const rawArgs = params['arguments'] ?? {};
+    if (!isPlainObject(rawArgs)) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Tool arguments must be an object' } };
+    }
+    const entry = REGISTRY.find((t) => t.spec.name === params['name']);
+    if (!entry) {
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
+    }
+    try {
+      const result = await entry.handler(sql, rawArgs);
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+        },
+      };
+    }
+  }
+  return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
+}
+
+function jsonResp(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+/** Handles Streamable HTTP POST /mcp with MCP 2025-03-26 single and batch dispatch. */
+export async function handleMcpRequest(sql: Sql, request: Request): Promise<Response> {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
+  }
+  if (request.method !== 'POST') {
+    return jsonResp({ error: 'Method not allowed; use POST /mcp' }, 405);
+  }
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  }
+  if (Array.isArray(body)) {
+    if (body.length === 0) {
+      return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
+    }
+    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item)));
+    const out = items.filter((r): r is Record<string, unknown> => r !== null);
+    return out.length > 0 ? jsonResp(out, 200) : new Response(null, { status: 202 });
+  }
+  const single = await dispatchSingle(sql, body);
+  if (single === null) return new Response(null, { status: 202 });
+  const err = single['error'] as { code?: number } | undefined;
+  const status = err ? (err.code === -32601 ? 404 : 400) : 200;
+  return jsonResp(single, status);
+}
