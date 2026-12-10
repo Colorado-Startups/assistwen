@@ -23,13 +23,19 @@ jobs:
         test/**
         coaches/**
         tools/**
-        worker/**
-        game/**
-        plugin/**
+        **/*.md
         package.json
         package-lock.json
         tsconfig.json
         knip.json
+        .github/workflows/ci.yml
+      standard-paths: |
+        src/**
+        bin/**
+        test/**
+        package.json
+        package-lock.json
+        tsconfig.json
         .github/workflows/ci.yml
       short: |
         python3 -I tools/check_dashes.py

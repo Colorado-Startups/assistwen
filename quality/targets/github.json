@@ -25,10 +25,5 @@
     "security"
    ]
   }
- },
- {
-  "id": "security.claude_review_share",
-  "drop": true,
-  "goal_source": "Off: this repo uses independent pr-reviewer subagent reviews at head SHA rather than the paid Claude GitHub App review bot (zero-overage policy)."
  }
 ]

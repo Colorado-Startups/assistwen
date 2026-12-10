@@ -1,5 +1,5 @@
 {
- "comment": "Mailadriel's Quality, Speed and Consumption config (Bastion quality/CONFIG.md), engine v7.2.0, from templates/quality. Projects reads the Mailadriel board, org project 14 (params.project_title in targets/github.json). Credits comes from the Pylon pack and the five Claude tabs from the Tekton pack, each pinned at a full commit SHA.",
+ "comment": "Mailadriel's Quality, Speed and Consumption config (Bastion quality/CONFIG.md), engine v7.2.0, from templates/quality. Projects reads the Mailadriel board, org project 14 (params.project_title in targets/github.json). Credits comes from the Pylon pack and the five Claude tabs from the Tekton pack, each pinned at a tagged release SHA.",
  "tabs": [
   "code",
   "documentation",
@@ -39,7 +39,7 @@
   ]
  ],
  "packs": [
-  "SoulCraft-Org/tekton@632c4b34ecfe94f2b87ac5df0b229e452c2774de",
-  "SoulCraft-Org/pylon@08b4e0aa8f5c3e56e15fd8d118c9bae523b59716"
+  "SoulCraft-Org/tekton@43f4da02b8d3937fbe6bb5087f4b2d88ef55d65d",
+  "SoulCraft-Org/pylon@1a61a98297af903cf56d17d90303020cfcf60705"
  ]
 }
