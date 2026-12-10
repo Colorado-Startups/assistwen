@@ -5,9 +5,9 @@
   --muted: #475569;
   --border: #dce3ef;
   --accent: #0066cc;
-  --teal: #0d9488;
+  --teal: #0f766e;
   --amber: #d97706;
-  --crimson: #dc2626;
+  --crimson: #b91c1c;
 }
 
 * { box-sizing: border-box; }
@@ -207,7 +207,11 @@ body[data-hide-hud="true"] #stormLabel {
   display: none;
 }
 
-body[data-reduced-motion="true"] *,
+body[data-reduced-motion="true"] * {
+  transition: none !important;
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }

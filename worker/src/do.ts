@@ -428,7 +428,7 @@ export class MailadrielSpire {
 
     if (u.pathname === '/api/scrolls' && request.method === 'GET') {
       const scrolls = this.sql.all(
-        'SELECT file_id, provider, name, shared_external, modified_at FROM drive_scrolls ORDER BY modified_at DESC LIMIT 20',
+        'SELECT file_id, provider, name, shared_external, modified_at FROM scroll_manifests ORDER BY modified_at DESC LIMIT 20',
       );
       return json({ scrolls });
     }
@@ -441,27 +441,35 @@ export class MailadrielSpire {
     }
 
     if (u.pathname === '/api/triage' && request.method === 'POST') {
-      let body: { kind?: string; title?: string; payloadText?: string };
+      let body: unknown;
       try {
-        body = (await request.json()) as typeof body;
+        body = await request.json();
       } catch {
         return json({ error: 'invalid_json' }, 400);
       }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'invalid_proposal' }, 400);
+      }
+      const b = body as Record<string, unknown>;
       const allowedKinds = new Set(['reply', 'calendar', 'unsubscribe', 'scroll']);
-      if (typeof body.kind !== 'string' || !allowedKinds.has(body.kind) || typeof body.title !== 'string' || typeof body.payloadText !== 'string') {
+      if (
+        typeof b['kind'] !== 'string' ||
+        !allowedKinds.has(b['kind']) ||
+        typeof b['title'] !== 'string' ||
+        !b['title'].trim() ||
+        typeof b['payloadText'] !== 'string' ||
+        !b['payloadText'].trim()
+      ) {
         return json({ error: 'invalid_proposal' }, 400);
       }
       const id = `hud_${crypto.randomUUID()}`;
-      const raw = new TextEncoder().encode(body.payloadText);
+      const payloadText = b['payloadText'];
+      const title = b['title'].trim().slice(0, 180);
+      const kind = b['kind'] as 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
+      const raw = new TextEncoder().encode(payloadText);
       const buf = await crypto.subtle.digest('SHA-256', raw);
-      const digestSha256 = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
-      enqueueApproval(this.sql, {
-        id,
-        kind: body.kind as 'reply' | 'calendar' | 'unsubscribe' | 'scroll',
-        title: body.title.slice(0, 180),
-        payloadText: body.payloadText,
-        digestSha256,
-      });
+      const digestSha256 = Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
+      enqueueApproval(this.sql, { id, kind, title, payloadText, digestSha256 });
       return json({ ok: true, id, state: 'pending', digestSha256 });
     }
 

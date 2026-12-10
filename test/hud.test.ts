@@ -38,12 +38,11 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, and zero innerHTML sin
 test('chrono.js pure helpers compute 70% cap and detect external recipients', async () => {
   const chrono = await import(pathToFileURL(path.join(PUBLIC_DIR, 'chrono.js')).href);
   const load = chrono.computeLoadPct([
-    { startAt: '2026-12-11T10:00:00Z', endAt: '2026-12-11T14:00:00Z', busyStatus: 'busy' },
-    { startAt: '2026-12-11T15:00:00Z', endAt: '2026-12-11T17:30:00Z', busyStatus: 'busy' },
+    { startAt: '2026-12-11T10:00:00Z', endAt: '2026-12-11T15:36:00Z', busyStatus: 'busy' },
   ]);
   assert.equal(load.overCap, true);
-  assert.equal(load.pct, 81);
-  assert.deepEqual(chrono.findExternalRecipients(['a@example.com', 'b@outside.example.org'], 'example.com'), [
+  assert.equal(load.pct, 70);
+  assert.deepEqual(chrono.findExternalRecipients(['a@example.com', 'Alex <b@outside.example.org>'], 'example.com'), [
     'b@outside.example.org',
   ]);
   assert.equal(chrono.formatSlotLabel('2026-12-11T15:15:00Z', '2026-12-11T15:45:00Z'), '15:15 UTC (30m)');

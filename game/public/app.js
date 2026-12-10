@@ -176,7 +176,7 @@ function act(name) {
     state.sel = 0;
     state.spire.culls_count += 1;
     state.spire.clarity_xp += 40;
-    startRecall('Cull Storm Sweep', () => { state.hand = before; state.spire.culls_count -= 1; });
+    startRecall('Cull Storm Sweep', () => { state.hand = before; state.spire.culls_count -= 1; state.spire.clarity_xp -= 40; });
     render();
   } else if (name === 'unsub' && cur) {
     queueAction('unsubscribe', `Unsubscribe proposal: ${cur.from_addr}`, `List-Unsubscribe target: ${cur.from_addr}`);
@@ -238,7 +238,9 @@ document.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(''); return; }
-  if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if ($('paletteDialog').open || $('quietDialog').open) return;
+  if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
   const k = e.key.toLowerCase();
   if (k === 'j') { state.sel = Math.min(state.hand.length - 1, state.sel + 1); render(); }
   else if (k === 'k') { state.sel = Math.max(0, state.sel - 1); render(); }
@@ -252,13 +254,16 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function bootstrap() {
-  const [spire, hand, cal, scr] = await Promise.all([
-    apiJson('/api/spire'), apiJson('/api/hand'), apiJson('/api/calendar'), apiJson('/api/scrolls')
+  const [spire, hand, cal, scr, app] = await Promise.all([
+    apiJson('/api/spire'), apiJson('/api/hand'), apiJson('/api/calendar'), apiJson('/api/scrolls'), apiJson('/api/approvals')
   ]);
   if (spire && typeof spire.clarity_xp === 'number') state.spire = spire;
   if (hand && Array.isArray(hand.hand)) state.hand = hand.hand;
   if (cal && Array.isArray(cal.events)) state.events = cal.events;
   if (scr && Array.isArray(scr.scrolls)) state.scrolls = scr.scrolls;
+  if (app && Array.isArray(app.queue)) {
+    state.queue = app.queue.map((q) => ({ id: q.id, kind: q.kind, title: q.title, state: q.state, digestShort: String(q.digest_sha256 || '').slice(0, 8) }));
+  }
   render();
   if (document.body.dataset.reducedMotion !== 'true' && !state.viewerLoaded) {
     state.viewerLoaded = true;

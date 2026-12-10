@@ -8,7 +8,7 @@ export function computeLoadPct(events, workMinutes = 480) {
     if (Number.isFinite(ms)) busy += ms / 60000;
   }
   const pct = Math.round((busy / Math.max(60, workMinutes)) * 100);
-  return { pct: Math.min(100, pct), overCap: pct > 70, busyMinutes: Math.round(busy) };
+  return { pct: Math.min(100, pct), overCap: pct >= 70, busyMinutes: Math.round(busy) };
 }
 
 export function formatSlotLabel(startIso, endIso) {
@@ -24,10 +24,13 @@ export function findExternalRecipients(recipients, ownerDomain) {
   if (!own) return [];
   const out = [];
   for (const addr of recipients || []) {
-    const at = String(addr).lastIndexOf('@');
+    const raw = String(addr || '').trim();
+    const match = raw.match(/<([^>]+)>/);
+    const email = (match ? match[1] : raw).trim();
+    const at = email.lastIndexOf('@');
     if (at < 0) continue;
-    const dom = String(addr).slice(at + 1).toLowerCase();
-    if (dom && dom !== own) out.push(String(addr));
+    const dom = email.slice(at + 1).toLowerCase();
+    if (dom && dom !== own) out.push(email);
   }
   return out;
 }
