@@ -22,6 +22,7 @@ jobs:
         bin/**
         test/**
         worker/**
+        game/**
         coaches/**
         tools/**
         **/*.md
@@ -35,6 +36,7 @@ jobs:
         bin/**
         test/**
         worker/**
+        game/**
         package.json
         package-lock.json
         tsconfig.json

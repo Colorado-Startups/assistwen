@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'">
+  <title>Mailadriel | Mirror Spire HUD</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-reduced-motion="false" data-hide-hud="false">
+  <header class="topbar">
+    <div class="brand-lockup">
+      <span class="prism-dot" aria-hidden="true"></span>
+      <strong>Mailadriel</strong>
+      <span class="badge" id="rankBadge">Loth Light I</span>
+    </div>
+    <div class="hud-meters" id="hudMeters">
+      <span class="pill">XP <strong id="xpValue">0</strong></span>
+      <span class="pill">Streak <strong id="streakValue">0d</strong></span>
+      <span class="pill">Hand <strong id="handValue">0/5</strong></span>
+      <span class="pill shield" id="shieldBadge">Shield Ready</span>
+    </div>
+    <nav class="controls" aria-label="Workspace controls">
+      <button type="button" class="btn-ghost" id="toggleMotionBtn" aria-pressed="false">Pause motion</button>
+      <button type="button" class="btn-ghost" id="toggleHudBtn" aria-pressed="false">Hide Game HUD</button>
+      <button type="button" class="btn-ghost" id="quietSpireBtn">Quiet Spire</button>
+      <button type="button" class="btn-primary" id="paletteBtn">Command (Cmd+K)</button>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <section class="pane pane-hand" aria-label="Intent Hand">
+      <div class="pane-head">
+        <h1>Intent Hand</h1>
+        <span class="sub" id="stormLabel">Spire Calm</span>
+      </div>
+      <div class="spire-stage" id="spireStage">
+        <canvas id="spireCanvas" width="320" height="120" aria-label="Mirror Spire clarity dial"></canvas>
+      </div>
+      <div class="hand-list" id="handList" role="listbox" aria-label="Active 5-card inbox hand"></div>
+      <div class="action-bar" role="group" aria-label="Card actions">
+        <button type="button" class="btn-primary" data-act="seal">Seal (E)</button>
+        <button type="button" class="btn-secondary" data-act="reply">Reply Draft (R)</button>
+        <button type="button" class="btn-secondary" data-act="chrono">Schedule (S)</button>
+        <button type="button" class="btn-secondary" data-act="scroll">Scroll (C)</button>
+        <button type="button" class="btn-warn" data-act="cull">Cull Storm (F)</button>
+        <button type="button" class="btn-ghost" data-act="unsub">Unsub (U)</button>
+      </div>
+    </section>
+
+    <section class="pane pane-focus" aria-label="Selected Thread and Tools">
+      <div class="card-detail" id="cardDetail">
+        <h2 id="detailSubject">Select an email card</h2>
+        <p class="meta" id="detailMeta">Keys: J/K move, E seal, R reply, S schedule, C scroll, Z recall.</p>
+        <p class="body-preview" id="detailBody"></p>
+      </div>
+
+      <section class="panel-box" aria-label="Chrono Calendar">
+        <div class="pane-head">
+          <h2>Chrono Calendar</h2>
+          <span class="pill" id="loadBadge">Load 0%</span>
+        </div>
+        <div class="meter-track"><div class="meter-fill" id="loadBar"></div></div>
+        <div class="chip-row" id="slotChips"></div>
+      </section>
+
+      <section class="panel-box" aria-label="Drive Scrolls">
+        <div class="pane-head">
+          <h2>Drive Scrolls</h2>
+          <span class="sub">Google, OneDrive, iCloud, Local</span>
+        </div>
+        <div class="alert-banner hidden" id="leakBanner" role="alert"></div>
+        <div class="scroll-list" id="scrollList"></div>
+      </section>
+
+      <section class="panel-box" aria-label="Wax Seal Queue">
+        <div class="pane-head">
+          <h2>Wax Seal Queue</h2>
+          <div class="recall-bar hidden" id="recallBar">
+            <span id="recallText">Recall window 10s</span>
+            <button type="button" class="btn-warn" id="recallUndoBtn">Recall Undo (Z)</button>
+          </div>
+        </div>
+        <div class="queue-list" id="queueList"></div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="paletteDialog" class="dialog">
+    <form method="dialog">
+      <div class="pane-head">
+        <h2>Command Palette</h2>
+        <button type="submit" class="btn-ghost">Close</button>
+      </div>
+      <input type="search" id="paletteInput" placeholder="Filter actions: seal, reply, schedule, scroll, cull, quiet..." autocomplete="off">
+      <div class="palette-list" id="paletteList"></div>
+    </form>
+  </dialog>
+
+  <dialog id="quietDialog" class="dialog">
+    <div class="pane-head">
+      <h2>Quiet Spire Report</h2>
+      <button type="button" class="btn-ghost" id="closeQuietBtn">Done</button>
+    </div>
+    <p id="quietSummary"></p>
+    <pre class="quiet-pre" id="quietDetails"></pre>
+  </dialog>
+
+  <script type="module" src="./chrono.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

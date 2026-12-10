@@ -356,4 +356,39 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
     env,
   );
   assert.equal(goodDecide.status, 200);
+
+  // HUD /api/calendar, /api/scrolls, /api/approvals, and /api/triage integration checks
+  const calApi = await worker.fetch(new Request('https://spire.example.com/api/calendar', { headers: { authorization: `Bearer ${oauthToken}` } }), env);
+  assert.equal(calApi.status, 200);
+  assert.equal((await calApi.json()).events.length, 1);
+
+  const scrApi = await worker.fetch(new Request('https://spire.example.com/api/scrolls', { headers: { authorization: `Bearer ${oauthToken}` } }), env);
+  assert.equal(scrApi.status, 200);
+  assert.equal((await scrApi.json()).scrolls[0].name, 'Q4-Budget-Summary.pdf');
+
+  for (const badBody of ['null', '[]', JSON.stringify({ kind: 'reply', title: '   ', payloadText: 'x' })]) {
+    const badTriage = await worker.fetch(
+      new Request('https://spire.example.com/api/triage', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${oauthToken}`, 'content-type': 'application/json' },
+        body: badBody,
+      }),
+      env,
+    );
+    assert.equal(badTriage.status, 400);
+  }
+
+  const goodTriage = await worker.fetch(
+    new Request('https://spire.example.com/api/triage', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${oauthToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'scroll', title: 'Attach Budget', payloadText: 'Scroll Q4-Budget-Summary.pdf' }),
+    }),
+    env,
+  );
+  assert.equal(goodTriage.status, 200);
+
+  const appApi = await worker.fetch(new Request('https://spire.example.com/api/approvals', { headers: { authorization: `Bearer ${oauthToken}` } }), env);
+  assert.equal(appApi.status, 200);
+  assert.ok((await appApi.json()).queue.length >= 2);
 });
