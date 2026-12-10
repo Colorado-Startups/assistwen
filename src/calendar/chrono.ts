@@ -64,7 +64,10 @@ function overlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): b
   return aStart < bEnd && bStart < aEnd;
 }
 
-/** Calculates busy minutes, ratio of work hours, and whether adding meetings breaches the 70% cap. */
+/**
+ * Calculates busy minutes after merging overlapping multi-calendar intervals,
+ * returning load ratio and whether meetings meet or exceed the 70% cap.
+ */
 export function computeMeetingLoad(
   events: readonly CalendarBusyBlock[],
   dayIsoDate: string,
@@ -74,12 +77,30 @@ export function computeMeetingLoad(
   const dayStartMs = Date.parse(`${dayIsoDate}T${String(charter.workStartHourUtc).padStart(2, '0')}:00:00Z`);
   const dayEndMs = Date.parse(`${dayIsoDate}T${String(charter.workEndHourUtc).padStart(2, '0')}:00:00Z`);
 
-  let busyMinutes = 0;
+  const intervals: Array<[number, number]> = [];
   for (const ev of events) {
     if (ev.busyStatus === 'free') continue;
     const s = Math.max(dayStartMs, Date.parse(ev.startAt));
     const e = Math.min(dayEndMs, Date.parse(ev.endAt));
-    if (e > s) busyMinutes += Math.round((e - s) / 60_000);
+    if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+      intervals.push([s, e]);
+    }
+  }
+  intervals.sort((a, b) => a[0] - b[0]);
+
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of intervals) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) {
+      last[1] = Math.max(last[1], e);
+    } else {
+      merged.push([s, e]);
+    }
+  }
+
+  let busyMinutes = 0;
+  for (const [s, e] of merged) {
+    busyMinutes += Math.round((e - s) / 60_000);
   }
 
   const loadRatio = Number((busyMinutes / workMinutes).toFixed(4));
@@ -93,7 +114,10 @@ export function computeMeetingLoad(
   };
 }
 
-/** Suggests up to 3 conflict-free, focus-friendly slot chips inside a target UTC window. */
+/**
+ * Suggests up to 3 conflict-free slot chips inside a target UTC window.
+ * Protected FocusBlocks are strictly penalized below all non-focus slots across multi-day windows.
+ */
 export function suggestThreeSlots(
   events: readonly CalendarBusyBlock[],
   windowStartIso: string,
@@ -119,7 +143,7 @@ export function suggestThreeSlots(
     }))
     .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end));
 
-  const candidates: SlotChip[] = [];
+  const candidates: Array<SlotChip & { readonly hitsFocus: boolean }> = [];
   for (let cursor = startMs; cursor + durMs <= endMs; cursor += stepMs) {
     const slotEnd = cursor + durMs;
     const d = new Date(cursor);
@@ -132,8 +156,8 @@ export function suggestThreeSlots(
 
     const startIso = d.toISOString();
     const endIso = new Date(slotEnd).toISOString();
-    // Prefer non-focus daytime slots, earlier within the requested window
-    const score = (hitsFocus ? 40 : 100) - Math.round((cursor - startMs) / (60 * 60_000));
+    const decay = Math.min(500, Math.round((cursor - startMs) / (60 * 60_000)));
+    const score = (hitsFocus ? 200 : 1000) - decay;
     const hhmm = startIso.slice(11, 16);
     candidates.push({
       id: `slot-${startIso}`,
@@ -142,10 +166,14 @@ export function suggestThreeSlots(
       label: `${startIso.slice(0, 10)} ${hhmm} ${charter.tzLabel}`,
       tzLabel: charter.tzLabel,
       score,
+      hitsFocus,
     });
   }
 
-  return candidates.sort((a, b) => b.score - a.score).slice(0, 3);
+  return candidates
+    .sort((a, b) => Number(a.hitsFocus) - Number(b.hitsFocus) || b.score - a.score)
+    .slice(0, 3)
+    .map(({ hitsFocus: _omit, ...chip }) => chip);
 }
 
 /** Builds an approval-gated calendar proposal inheriting context from an email thread. */
@@ -175,7 +203,7 @@ export function buildEventProposalFromThread(params: {
     charter,
   );
   const slotMins = Math.round((Date.parse(params.slot.endAt) - Date.parse(params.slot.startAt)) / 60_000);
-  const wouldExceedCap = slotMins > load.remainingUnderCapMinutes;
+  const projectedRatio = (load.busyMinutes + slotMins) / load.workMinutes;
 
   return {
     title: cleanTitle,
@@ -184,6 +212,6 @@ export function buildEventProposalFromThread(params: {
     tzLabel: params.slot.tzLabel,
     attendees,
     requiresApproval: true,
-    overCapWarning: load.overCapWarning || wouldExceedCap,
+    overCapWarning: load.overCapWarning || projectedRatio >= charter.meetingCapRatio,
   };
 }

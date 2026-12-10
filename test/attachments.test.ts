@@ -39,7 +39,7 @@ const sampleScrolls: ScrollManifest[] = [
   },
 ];
 
-test('rankScrollCandidates ranks by subject/body keyword relevance and recency with size policy', () => {
+test('rankScrollCandidates ranks by subject/body keyword relevance and recency with Date.now default', () => {
   const ranked = rankScrollCandidates(sampleScrolls, {
     subject: 'Re: Q4 Budget Proposal review',
     bodyText: 'Can you share the budget proposal PDF?',
@@ -49,26 +49,34 @@ test('rankScrollCandidates ranks by subject/body keyword relevance and recency w
   assert.ok(ranked[0]!.matchedKeywords.includes('budget'));
   assert.equal(ranked[0]?.policy, 'inline');
 
+  // Default nowMs works when nowIso is omitted
+  const withoutNow = rankScrollCandidates(sampleScrolls, {
+    subject: 'Product Demo',
+    bodyText: '',
+  });
+  assert.equal(withoutNow[0]?.scroll.fileId, 'g-3');
+
   assert.equal(classifyAttachmentPolicy(SCROLL_INLINE_BYTES), 'inline');
   assert.equal(classifyAttachmentPolicy(SCROLL_INLINE_BYTES + 1), 'upload_session');
   assert.equal(classifyAttachmentPolicy(SCROLL_UPLOAD_MAX_BYTES + 1), 'share_link');
 });
 
-test('detectExternalRecipientLeak warns on external domains and allows same/subdomain org recipients', () => {
-  const internalOnly = detectExternalRecipientLeak(
+test('detectExternalRecipientLeak handles RFC display-name headers and warns on external domains', () => {
+  const internalWithDisplayNames = detectExternalRecipientLeak(
     sampleScrolls[0]!,
-    ['ceo@example.com', 'finance@sub.example.com'],
+    ['"Owner, Primary" <ceo@example.com>', 'Finance Lead <finance@sub.example.com>'],
     'example.com',
   );
-  assert.equal(internalOnly.isExternalLeak, false);
-  assert.equal(internalOnly.warning, null);
+  assert.equal(internalWithDisplayNames.isExternalLeak, false);
+  assert.equal(internalWithDisplayNames.warning, null);
 
   const leak = detectExternalRecipientLeak(
     sampleScrolls[0]!,
-    ['ceo@example.com', 'partner@vendor.example.org'],
+    ['Owner <ceo@example.com>', 'External Partner <partner@vendor.example.org>'],
     'example.com',
   );
   assert.equal(leak.isExternalLeak, true);
   assert.deepEqual(leak.externalDomains, ['vendor.example.org']);
+  assert.deepEqual(leak.externalRecipients, ['partner@vendor.example.org']);
   assert.match(leak.warning ?? '', /External-Recipient Leak Warning/);
 });

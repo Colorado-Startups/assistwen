@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Drive Scroll Compass: metadata ranking, attachment transport sizing,
 // and External-Recipient Leak Warning before Wax Seal release.
+import { addressOf, domainOf } from '../classify/headers.ts';
 
 export interface ScrollManifest {
   readonly fileId: string;
@@ -56,7 +57,7 @@ export function rankScrollCandidates(
   limit = 5,
 ): RankedScroll[] {
   const queryTerms = tokenize(`${context.subject} ${context.bodyText}`);
-  const nowMs = Date.parse(context.nowIso ?? '2026-12-10T20:00:00Z');
+  const nowMs = context.nowIso ? Date.parse(context.nowIso) : Date.now();
 
   return scrolls
     .map((scroll) => {
@@ -79,18 +80,13 @@ export function rankScrollCandidates(
     .slice(0, Math.max(1, limit));
 }
 
-function domainOf(addr: string): string {
-  const at = addr.trim().toLowerCase().lastIndexOf('@');
-  return at === -1 ? '' : addr.trim().toLowerCase().slice(at + 1);
-}
-
 function sameOrgDomain(domain: string, ownerOrgDomain: string): boolean {
   const org = ownerOrgDomain.trim().toLowerCase();
   if (!domain || !org) return false;
   return domain === org || domain.endsWith(`.${org}`);
 }
 
-/** Checks whether attaching a scroll to the given recipients risks an external-domain leak. */
+/** Checks whether attaching a scroll to raw/display-name recipients risks an external-domain leak. */
 export function detectExternalRecipientLeak(
   scroll: ScrollManifest,
   recipientAddrs: readonly string[],
@@ -99,11 +95,12 @@ export function detectExternalRecipientLeak(
   const externalRecipients: string[] = [];
   const domainSet = new Set<string>();
 
-  for (const addr of recipientAddrs) {
-    const dom = domainOf(addr);
+  for (const rawAddr of recipientAddrs) {
+    const cleanAddr = addressOf(rawAddr);
+    const dom = domainOf(cleanAddr);
     if (!dom) continue;
     if (!sameOrgDomain(dom, ownerOrgDomain)) {
-      externalRecipients.push(addr.trim().toLowerCase());
+      externalRecipients.push(cleanAddr);
       domainSet.add(dom);
     }
   }

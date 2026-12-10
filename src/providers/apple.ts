@@ -29,7 +29,7 @@ export function assertAppleCalDavHost(rawUrl: string): URL {
   const u = new URL(rawUrl);
   if (
     u.protocol !== 'https:' ||
-    (u.hostname !== 'caldav.icloud.com' && !u.hostname.endsWith('.caldav.icloud.com') && !u.hostname.endsWith('.icloud.com'))
+    (u.hostname !== 'caldav.icloud.com' && !u.hostname.endsWith('.icloud.com'))
   ) {
     throw new Error(`Disallowed Apple CalDAV host: ${u.hostname}`);
   }
@@ -88,32 +88,97 @@ export function buildCalDavReportXml(startIso: string, endIso: string): string {
   ].join('\n');
 }
 
-function parseIcsDateTime(raw: string): { readonly iso: string; readonly tz: string } {
+function wallPartsInZone(utcMs: number, timeZone: string): number {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const map: Record<string, number> = {};
+  for (const part of dtf.formatToParts(new Date(utcMs))) {
+    if (part.type !== 'literal') map[part.type] = Number.parseInt(part.value, 10);
+  }
+  return Date.UTC(
+    map['year'] ?? 0,
+    (map['month'] ?? 1) - 1,
+    map['day'] ?? 1,
+    map['hour'] ?? 0,
+    map['minute'] ?? 0,
+    map['second'] ?? 0,
+  );
+}
+
+function resolveZoneWallToUtcIso(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  tzId: string,
+): string {
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  // Two-pass fixed-point step resolves DST boundaries accurately via Intl.DateTimeFormat.
+  const firstGuessOffset = wallPartsInZone(wallAsUtc, tzId) - wallAsUtc;
+  let candidate = wallAsUtc - firstGuessOffset;
+  const secondOffset = wallPartsInZone(candidate, tzId) - candidate;
+  candidate = wallAsUtc - secondOffset;
+  return new Date(candidate).toISOString();
+}
+
+function parseIcsDateTime(raw: string, tzId?: string): { readonly iso: string; readonly tz: string } {
   const trimmed = raw.trim();
+  const cleanTz = tzId?.replace(/^"(.*)"$/, '$1').trim();
   const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/i.exec(trimmed);
   if (!m) {
     const parsed = new Date(trimmed);
     if (Number.isNaN(parsed.getTime())) {
       throw new Error(`Unparseable iCalendar timestamp: ${raw}`);
     }
-    return { iso: parsed.toISOString(), tz: 'UTC' };
+    return { iso: parsed.toISOString(), tz: cleanTz || 'UTC' };
   }
-  const [, yyyy, mm, dd, hh = '00', mi = '00', ss = '00', z] = m;
-  const iso = `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}Z`;
-  return { iso, tz: z ? 'UTC' : 'floating' };
+  const yyyy = Number.parseInt(m[1]!, 10);
+  const mm = Number.parseInt(m[2]!, 10);
+  const dd = Number.parseInt(m[3]!, 10);
+  const hh = Number.parseInt(m[4] ?? '00', 10);
+  const mi = Number.parseInt(m[5] ?? '00', 10);
+  const ss = Number.parseInt(m[6] ?? '00', 10);
+  const isUtc = Boolean(m[7]);
+
+  if (isUtc) {
+    return { iso: new Date(Date.UTC(yyyy, mm - 1, dd, hh, mi, ss)).toISOString(), tz: 'UTC' };
+  }
+  if (cleanTz) {
+    try {
+      return { iso: resolveZoneWallToUtcIso(yyyy, mm, dd, hh, mi, ss, cleanTz), tz: cleanTz };
+    } catch {
+      // Unknown TZID fallback preserves local clock without crashing sync
+    }
+  }
+  return {
+    iso: new Date(Date.UTC(yyyy, mm - 1, dd, hh, mi, ss)).toISOString(),
+    tz: cleanTz || 'floating',
+  };
 }
 
-/** Parses folded RFC 5545 iCalendar text and extracts VEVENT busy/free blocks. */
+/** Parses folded RFC 5545 iCalendar text and extracts VEVENT busy/free blocks in UTC ISO format. */
 export function parseIcsEvents(icsText: string): AppleCalDavEvent[] {
   const unfolded = icsText.replace(/\r?\n[ \t]/g, '');
   const lines = unfolded.split(/\r?\n/);
   const events: AppleCalDavEvent[] = [];
   let current: { uid?: string; summary?: string; start?: string; end?: string; tz?: string; transp?: string } | null = null;
+  let alarmDepth = 0;
 
   for (const line of lines) {
     const clean = line.trim();
     if (clean === 'BEGIN:VEVENT') {
       current = {};
+      alarmDepth = 0;
       continue;
     }
     if (clean === 'END:VEVENT') {
@@ -128,26 +193,41 @@ export function parseIcsEvents(icsText: string): AppleCalDavEvent[] {
         });
       }
       current = null;
+      alarmDepth = 0;
       continue;
     }
     if (!current) continue;
+    if (clean === 'BEGIN:VALARM') {
+      alarmDepth += 1;
+      continue;
+    }
+    if (clean === 'END:VALARM') {
+      alarmDepth = Math.max(0, alarmDepth - 1);
+      continue;
+    }
+    // Nested VALARM blocks must not overwrite parent VEVENT SUMMARY/DTSTART/DTEND
+    if (alarmDepth > 0) continue;
+
     const colonIdx = clean.indexOf(':');
     if (colonIdx === -1) continue;
     const left = clean.slice(0, colonIdx);
     const val = clean.slice(colonIdx + 1);
     const [prop, ...params] = left.split(';');
     const upperProp = (prop ?? '').toUpperCase();
-    const tzParam = params.find((p) => p.toUpperCase().startsWith('TZID='))?.slice(5);
+    const tzParam = params
+      .find((p) => p.toUpperCase().startsWith('TZID='))
+      ?.slice(5)
+      .replace(/^"(.*)"$/, '$1');
 
     if (upperProp === 'UID') current.uid = val.trim();
     else if (upperProp === 'SUMMARY') current.summary = val.replace(/\\,/g, ',').replace(/\\n/g, ' ').trim();
     else if (upperProp === 'TRANSP') current.transp = val.trim().toUpperCase();
     else if (upperProp === 'DTSTART') {
-      const dt = parseIcsDateTime(val);
+      const dt = parseIcsDateTime(val, tzParam);
       current.start = dt.iso;
-      current.tz = tzParam ?? dt.tz;
+      current.tz = dt.tz;
     } else if (upperProp === 'DTEND') {
-      const dt = parseIcsDateTime(val);
+      const dt = parseIcsDateTime(val, tzParam ?? current.tz);
       current.end = dt.iso;
     }
   }
