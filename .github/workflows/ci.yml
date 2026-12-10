@@ -21,6 +21,7 @@ jobs:
         src/**
         bin/**
         test/**
+        worker/**
         coaches/**
         tools/**
         **/*.md
@@ -33,14 +34,17 @@ jobs:
         src/**
         bin/**
         test/**
+        worker/**
         package.json
         package-lock.json
         tsconfig.json
         .github/workflows/ci.yml
       short: |
         python3 -I tools/check_dashes.py
-        node --test "test/**/*.test.ts"
+        node --test "test/**/*.test.ts" "worker/test/**/*.test.mjs"
       standard: |
         python3 -I tools/check_dashes.py
         npm run typecheck
+        npx tsc -p worker/tsconfig.json --noEmit
         npm test
+        node --test "worker/test/**/*.test.mjs"

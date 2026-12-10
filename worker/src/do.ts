@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+// MailadrielSpire SQLite Durable Object with FTS5, OAuth 2.1 tokens, and WebSocket Hibernation API ($0 no-card tier).
+
+import { durableSql, type DurableStorage, type Sql } from '../../src/store/sql.ts';
+import { migrateSql } from '../../src/store/schema-statements.ts';
+import {
+  decideApproval,
+  enqueueApproval,
+  threadKeyFor,
+  upsertCalendarEvent,
+  upsertScrollManifest,
+} from '../../src/store/messages.ts';
+import { handleMcpRequest } from './mcp.ts';
+import {
+  registerDcrClient,
+  verifyPkceCodeExchange,
+  type AuthCodeRecord,
+  type RegisteredClient,
+} from './auth.ts';
+
+const MAX_DCR_CLIENTS = 32;
+const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
+
+export interface DurableContextLike {
+  readonly storage: DurableStorage;
+  blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T> | T;
+  acceptWebSocket?(ws: unknown): void;
+  setWebSocketAutoResponse?(pair: unknown): void;
+  getWebSockets?(): unknown[];
+}
+
+export interface WebSocketPairFactory {
+  create(): [unknown, unknown];
+  createUpgradeResponse?(client: unknown): Response;
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' },
+  });
+}
+
+function normalizeUtcIso(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) throw new Error('Invalid timestamp');
+  return d.toISOString();
+}
+
+export class MailadrielSpire {
+  readonly sql: Sql;
+  private readonly ctx: DurableContextLike;
+  private readonly wsFactory?: WebSocketPairFactory;
+
+  constructor(ctx: DurableContextLike, _env: unknown = {}, wsFactory?: WebSocketPairFactory) {
+    this.ctx = ctx;
+    this.wsFactory = wsFactory;
+    this.sql = durableSql(ctx.storage);
+    ctx.blockConcurrencyWhile(async () => {
+      migrateSql(this.sql);
+      this.sql.run(
+        `INSERT INTO game_profile (id, clarity_xp, rank_key, streak_days, accuracy_shield, charms_json, culls_count, updated_at)
+         VALUES (1, 0, 'dawnlight', 1, 1, '["dawn_shield"]', 0, ?)
+         ON CONFLICT (id) DO NOTHING`,
+        new Date().toISOString(),
+      );
+    });
+    if (
+      typeof ctx.setWebSocketAutoResponse === 'function' &&
+      typeof (globalThis as Record<string, unknown>)['WebSocketRequestResponsePair'] === 'function'
+    ) {
+      const PairCtor = (globalThis as Record<string, unknown>)['WebSocketRequestResponsePair'] as new (
+        req: string,
+        res: string,
+      ) => unknown;
+      ctx.setWebSocketAutoResponse(new PairCtor('ping', 'pong'));
+    }
+  }
+
+  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS (FIFO eviction via rowid). */
+  saveDcrClient(client: RegisteredClient): void {
+    this.sql.transaction(() => {
+      const existing = this.sql.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'oauth_client:%' ORDER BY rowid ASC");
+      while (existing.length >= MAX_DCR_CLIENTS) {
+        const oldest = existing.shift();
+        if (oldest) this.sql.run('DELETE FROM meta WHERE key = ?', oldest.key);
+      }
+      this.sql.run(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+        `oauth_client:${client.clientId}`,
+        JSON.stringify(client),
+      );
+    });
+  }
+
+  getDcrClient(clientId: string): RegisteredClient | null {
+    const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', `oauth_client:${clientId}`)[0];
+    return row ? (JSON.parse(row.value) as RegisteredClient) : null;
+  }
+
+  issueAuthCode(rec: AuthCodeRecord): void {
+    this.sql.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+      `oauth_code:${rec.code}`,
+      JSON.stringify(rec),
+    );
+  }
+
+  consumeAuthCode(code: string): AuthCodeRecord | null {
+    const key = `oauth_code:${code}`;
+    return this.sql.transaction(() => {
+      const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+      if (!row) return null;
+      this.sql.run('DELETE FROM meta WHERE key = ?', key);
+      return JSON.parse(row.value) as AuthCodeRecord;
+    });
+  }
+
+  issueAccessToken(scope: string, ttlSec = 3600): string {
+    const rand = new Uint8Array(24);
+    crypto.getRandomValues(rand);
+    const token = 'mdr_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    this.sql.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+      `oauth_token:${token}`,
+      JSON.stringify({ scope, expiresAtMs: Date.now() + ttlSec * 1000 }),
+    );
+    return token;
+  }
+
+  verifyAccessToken(token: string): boolean {
+    const key = `oauth_token:${token}`;
+    const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+    if (!row) return false;
+    const parsed = JSON.parse(row.value) as { expiresAtMs?: number };
+    if (!parsed.expiresAtMs || Date.now() > parsed.expiresAtMs) {
+      this.sql.run('DELETE FROM meta WHERE key = ?', key);
+      return false;
+    }
+    return true;
+  }
+
+  private applySyncBatch(payload: Record<string, unknown>): {
+    readonly syncedMessages: number;
+    readonly syncedEvents: number;
+    readonly syncedScrolls: number;
+  } {
+    const accountId = typeof payload['accountId'] === 'string' && payload['accountId'] ? payload['accountId'] : 'primary';
+    const address = typeof payload['address'] === 'string' ? payload['address'] : 'owner@example.com';
+    const provider = typeof payload['provider'] === 'string' ? payload['provider'] : 'google';
+
+    let syncedMessages = 0;
+    let syncedEvents = 0;
+    let syncedScrolls = 0;
+
+    this.sql.transaction(() => {
+      this.sql.run(
+        `INSERT INTO accounts (id, address, kind, last_sync_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET address = excluded.address, last_sync_at = excluded.last_sync_at`,
+        accountId,
+        address,
+        provider,
+        new Date().toISOString(),
+      );
+
+      if (Array.isArray(payload['messages'])) {
+        for (const raw of payload['messages']) {
+          if (!raw || typeof raw !== 'object') continue;
+          const m = raw as Record<string, unknown>;
+          const messageId = String(m['messageId'] ?? '');
+          const subject = String(m['subject'] ?? '');
+          if (!messageId) continue;
+          const threadKey = threadKeyFor(
+            typeof m['threadKey'] === 'string' && m['threadKey'].trim() ? m['threadKey'] : subject,
+          );
+          this.sql.run(
+            `INSERT INTO messages (
+              account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder,
+              is_from_owner, body_text, attachment_names, sender_class
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (account_id, message_id, folder) DO UPDATE SET
+              sender_class = COALESCE(excluded.sender_class, messages.sender_class),
+              body_text = COALESCE(excluded.body_text, messages.body_text)`,
+            accountId,
+            messageId,
+            threadKey,
+            String(m['fromAddr'] ?? ''),
+            JSON.stringify(Array.isArray(m['toAddrs']) ? m['toAddrs'] : []),
+            subject,
+            typeof m['date'] === 'string' ? normalizeUtcIso(m['date']) : new Date().toISOString(),
+            String(m['folder'] ?? 'INBOX'),
+            m['isFromOwner'] ? 1 : 0,
+            typeof m['bodyText'] === 'string' ? m['bodyText'] : null,
+            JSON.stringify(Array.isArray(m['attachmentNames']) ? m['attachmentNames'] : []),
+            typeof m['senderClass'] === 'string' ? m['senderClass'] : null,
+          );
+          syncedMessages += 1;
+        }
+      }
+
+      if (Array.isArray(payload['events'])) {
+        for (const raw of payload['events']) {
+          if (!raw || typeof raw !== 'object') continue;
+          const ev = raw as Record<string, unknown>;
+          if (!ev['eventUid'] || !ev['startAt'] || !ev['endAt']) continue;
+          upsertCalendarEvent(this.sql, {
+            accountId,
+            provider: (ev['provider'] as 'google' | 'microsoft' | 'icloud') ?? 'google',
+            eventUid: String(ev['eventUid']),
+            title: String(ev['title'] ?? 'Busy'),
+            startAt: normalizeUtcIso(String(ev['startAt'])),
+            endAt: normalizeUtcIso(String(ev['endAt'])),
+            tz: typeof ev['tz'] === 'string' ? ev['tz'] : 'UTC',
+          });
+          syncedEvents += 1;
+        }
+      }
+
+      if (Array.isArray(payload['scrolls'])) {
+        for (const raw of payload['scrolls']) {
+          if (!raw || typeof raw !== 'object') continue;
+          const sc = raw as Record<string, unknown>;
+          if (!sc['fileId'] || !sc['name']) continue;
+          upsertScrollManifest(this.sql, {
+            accountId,
+            provider: (sc['provider'] as 'google' | 'onedrive' | 'icloud' | 'local') ?? 'google',
+            fileId: String(sc['fileId']),
+            name: String(sc['name']),
+            mimeType: String(sc['mimeType'] ?? 'application/octet-stream'),
+            sizeBytes: typeof sc['sizeBytes'] === 'number' ? sc['sizeBytes'] : 0,
+            modifiedAt: typeof sc['modifiedAt'] === 'string' ? normalizeUtcIso(sc['modifiedAt']) : new Date().toISOString(),
+            sharedExternal: Boolean(sc['sharedExternal']),
+          });
+          syncedScrolls += 1;
+        }
+      }
+    });
+
+    return { syncedMessages, syncedEvents, syncedScrolls };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const u = new URL(request.url);
+    const upgradeHeader = (request.headers.get('upgrade') ?? '').toLowerCase();
+
+    if (upgradeHeader === 'websocket') {
+      if (u.pathname !== '/link' && u.pathname !== '/link/ws') {
+        return json({ error: 'WebSocket upgrades allowed only on authenticated /link' }, 403);
+      }
+      if (this.wsFactory && typeof this.ctx.acceptWebSocket === 'function') {
+        const [client, server] = this.wsFactory.create();
+        this.ctx.acceptWebSocket(server);
+        if (this.wsFactory.createUpgradeResponse) {
+          return this.wsFactory.createUpgradeResponse(client);
+        }
+        return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+      }
+      if (typeof (globalThis as Record<string, unknown>)['WebSocketPair'] === 'function') {
+        const PairCtor = (globalThis as Record<string, unknown>)['WebSocketPair'] as new () => [unknown, unknown];
+        const pair = new PairCtor();
+        this.ctx.acceptWebSocket?.(pair[1]);
+        return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+      }
+      return json({ error: 'WebSocketPair unavailable in test runtime' }, 501);
+    }
+
+    if (u.pathname === '/health') {
+      return json({ ok: true, durableObject: 'MailadrielSpire', edge: 'cloudflare-free-workers' });
+    }
+
+    if (u.pathname === '/mcp') {
+      return handleMcpRequest(this.sql, request);
+    }
+
+    if (u.pathname === '/register' && request.method === 'POST') {
+      try {
+        const client = registerDcrClient(await request.json());
+        this.saveDcrClient(client);
+        return json({
+          client_id: client.clientId,
+          client_name: client.clientName,
+          redirect_uris: client.redirectUris,
+          token_endpoint_auth_method: 'none',
+        }, 201);
+      } catch {
+        return json({ error: 'invalid_client_metadata', error_description: 'Invalid OAuth client registration metadata' }, 400);
+      }
+    }
+
+    if (u.pathname === '/oauth/authorize' && request.method === 'POST') {
+      let body: { clientId?: string; redirectUri?: string; codeChallenge?: string; state?: string; scope?: string };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const { clientId, redirectUri, codeChallenge, state, scope } = body;
+      const registered = clientId ? this.getDcrClient(clientId) : null;
+      if (!registered || !redirectUri || !registered.redirectUris.includes(redirectUri) || !codeChallenge) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const rand = new Uint8Array(18);
+      crypto.getRandomValues(rand);
+      const code = 'mdc_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+      this.issueAuthCode({
+        code,
+        clientId: registered.clientId,
+        redirectUri,
+        codeChallenge,
+        scope: scope ?? 'mailadriel:read mailadriel:propose',
+        expiresAtMs: Date.now() + 300_000,
+      });
+      const redirect = new URL(redirectUri);
+      redirect.searchParams.set('code', code);
+      if (state) redirect.searchParams.set('state', state);
+      return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
+    }
+
+    if (u.pathname === '/oauth/token' && request.method === 'POST') {
+      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+      const raw = await request.text();
+      let grantType: string | undefined;
+      let code: string | undefined;
+      let clientId: string | undefined;
+      let redirectUri: string | undefined;
+      let codeVerifier: string | undefined;
+
+      try {
+        if (ct.includes('application/json') || raw.trimStart().startsWith('{')) {
+          const obj = JSON.parse(raw) as Record<string, unknown>;
+          grantType = typeof obj['grant_type'] === 'string' ? obj['grant_type'] : undefined;
+          code = typeof obj['code'] === 'string' ? obj['code'] : undefined;
+          clientId = typeof obj['client_id'] === 'string' ? obj['client_id'] : undefined;
+          redirectUri = typeof obj['redirect_uri'] === 'string' ? obj['redirect_uri'] : undefined;
+          codeVerifier = typeof obj['code_verifier'] === 'string' ? obj['code_verifier'] : undefined;
+        } else {
+          const params = new URLSearchParams(raw);
+          grantType = params.get('grant_type') ?? undefined;
+          code = params.get('code') ?? undefined;
+          clientId = params.get('client_id') ?? undefined;
+          redirectUri = params.get('redirect_uri') ?? undefined;
+          codeVerifier = params.get('code_verifier') ?? undefined;
+        }
+      } catch {
+        return json({ error: 'invalid_request' }, 400);
+      }
+
+      if (grantType !== 'authorization_code' || !code || !clientId || !redirectUri || !codeVerifier) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const record = this.consumeAuthCode(code);
+      if (!record) return json({ error: 'invalid_grant' }, 400);
+      const valid = await verifyPkceCodeExchange(record, {
+        clientId,
+        redirectUri,
+        codeVerifier,
+      });
+      if (!valid) return json({ error: 'invalid_grant' }, 400);
+      const accessToken = this.issueAccessToken(record.scope);
+      return json({
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: 3600,
+        scope: record.scope,
+      });
+    }
+
+    if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
+      const { token } = (await request.json()) as { token?: string };
+      return json({ valid: typeof token === 'string' && this.verifyAccessToken(token) });
+    }
+
+    if (u.pathname === '/link/sync' && request.method === 'POST') {
+      const payload = (await request.json()) as Record<string, unknown>;
+      return json({ ok: true, ...this.applySyncBatch(payload) });
+    }
+
+    if (u.pathname === '/link/publish' && request.method === 'POST') {
+      const item = (await request.json()) as {
+        id: string;
+        kind: 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
+        title: string;
+        payloadText: string;
+        digestSha256: string;
+      };
+      enqueueApproval(this.sql, item);
+      return json({ ok: true, id: item.id, state: 'pending' });
+    }
+
+    if (u.pathname === '/link/decide' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        id?: string;
+        digestSha256?: string;
+        state?: string;
+      };
+      if (
+        typeof body.id !== 'string' ||
+        typeof body.digestSha256 !== 'string' ||
+        typeof body.state !== 'string' ||
+        !ALLOWED_DECISION_STATES.has(body.state)
+      ) {
+        return json({ ok: false, error: 'Invalid decision payload or state' }, 400);
+      }
+      const typedState = body.state as 'sealed' | 'recalled' | 'released' | 'cancelled';
+      const ok = decideApproval(this.sql, body.id, body.digestSha256, typedState);
+      return json({ ok, id: body.id, state: typedState }, ok ? 200 : 409);
+    }
+
+    if (u.pathname === '/api/spire' && request.method === 'GET') {
+      const prof = this.sql.all('SELECT clarity_xp, rank_key, streak_days, accuracy_shield, culls_count FROM game_profile WHERE id = 1')[0];
+      return json(prof ?? {});
+    }
+
+    if (u.pathname === '/api/hand' && request.method === 'GET') {
+      const cards = this.sql.all(
+        "SELECT id, message_id, thread_key, from_addr, subject, date, sender_class FROM messages WHERE is_from_owner = 0 AND folder NOT IN ('Archive', 'Records') ORDER BY date DESC LIMIT 5",
+      );
+      return json({ hand: cards });
+    }
+
+    return json({ error: 'Not found' }, 404);
+  }
+}

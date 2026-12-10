@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mailadriel-spire",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  // M8 adds static HUD assets under ../game/public:
+  // "assets": {
+  //   "directory": "../game/public",
+  //   "binding": "ASSETS",
+  //   "run_worker_first": ["/health", "/mcp", "/link", "/link/*", "/api/*", "/.well-known/*", "/register", "/authorize", "/token"]
+  // },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SPIRE",
+        "class_name": "MailadrielSpire"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MailadrielSpire"]
+    }
+  ]
+}
