@@ -2,11 +2,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeSql } from './sql.ts';
+import type { Sql } from './sql.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DB_PATH = join(HERE, '..', '..', 'data', 'mail.db');
 
 export type DB = DatabaseSync;
+
+export interface OpenedSql {
+  db: DB;
+  sql: Sql;
+  close: () => void;
+}
 
 export function openDb(path: string = DB_PATH): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -17,6 +25,16 @@ export function openDb(path: string = DB_PATH): DB {
     try { chmodSync(path, 0o600); } catch { /* best effort */ }
   }
   return db;
+}
+
+/** Opens the local SQLite database and returns both the raw `DatabaseSync` and portable `Sql` adapter. */
+export function openSql(path: string = DB_PATH): OpenedSql {
+  const db = openDb(path);
+  return {
+    db,
+    sql: nodeSql(db),
+    close: () => db.close(),
+  };
 }
 
 export function logAction(

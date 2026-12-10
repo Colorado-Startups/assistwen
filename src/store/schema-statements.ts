@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+// Individual DDL statements for portable initialization under both Node SQLite
+// and Cloudflare Durable Object storage (no PRAGMA, no BEGIN/COMMIT).
+import type { Sql } from './sql.ts';
+
+export const SCHEMA_VERSION = '2';
+
+export const SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS accounts (
+    id           TEXT PRIMARY KEY,
+    address      TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    sync_cursor  TEXT,
+    last_sync_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS messages (
+    id                    INTEGER PRIMARY KEY,
+    account_id            TEXT NOT NULL REFERENCES accounts(id),
+    message_id            TEXT NOT NULL,
+    thread_key            TEXT NOT NULL,
+    in_reply_to           TEXT,
+    references_list       TEXT,
+    from_addr             TEXT NOT NULL,
+    from_name             TEXT,
+    to_addrs              TEXT NOT NULL,
+    cc_addrs              TEXT,
+    subject               TEXT,
+    date                  TEXT NOT NULL,
+    folder                TEXT NOT NULL,
+    flags                 TEXT,
+    is_from_owner         INTEGER NOT NULL DEFAULT 0,
+    body_text             TEXT,
+    attachment_names      TEXT,
+    sender_class          TEXT,
+    origin                TEXT,
+    list_unsubscribe      TEXT,
+    list_unsubscribe_post TEXT,
+    list_id               TEXT,
+    auth_results          TEXT,
+    UNIQUE (account_id, message_id, folder)
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_from ON messages(from_addr)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_key)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_class ON messages(sender_class)',
+  `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    subject, body_text, from_addr,
+    content = 'messages', content_rowid = 'id', tokenize = 'porter unicode61'
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, subject, body_text, from_addr)
+    VALUES (new.id, new.subject, new.body_text, new.from_addr);
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, subject, body_text, from_addr)
+    VALUES ('delete', old.id, old.subject, old.body_text, old.from_addr);
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, subject, body_text, from_addr)
+    VALUES ('delete', old.id, old.subject, old.body_text, old.from_addr);
+    INSERT INTO messages_fts(rowid, subject, body_text, from_addr)
+    VALUES (new.id, new.subject, new.body_text, new.from_addr);
+  END`,
+  `CREATE TABLE IF NOT EXISTS senders (
+    addr              TEXT PRIMARY KEY,
+    domain            TEXT NOT NULL,
+    sender_class      TEXT,
+    class_override    TEXT,
+    unsubscribe_tier  TEXT,
+    unsubscribe_state TEXT DEFAULT 'none',
+    never_unsubscribe INTEGER NOT NULL DEFAULT 0,
+    msg_count         INTEGER NOT NULL DEFAULT 0,
+    owner_replied     INTEGER NOT NULL DEFAULT 0,
+    first_seen        TEXT,
+    last_seen         TEXT,
+    notes             TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS tags (
+    id    INTEGER PRIMARY KEY,
+    facet TEXT NOT NULL,
+    name  TEXT NOT NULL,
+    UNIQUE (facet, name)
+  )`,
+  `CREATE TABLE IF NOT EXISTS message_tags (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    tag_id     INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, tag_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS drafts (
+    message_id    INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    coach         TEXT NOT NULL,
+    move          TEXT NOT NULL,
+    reasoning     TEXT NOT NULL,
+    sender_brief  TEXT,
+    body          TEXT NOT NULL,
+    move_override TEXT,
+    created_at    TEXT NOT NULL,
+    sent_at       TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS calendar_events (
+    id             INTEGER PRIMARY KEY,
+    account_id     TEXT NOT NULL REFERENCES accounts(id),
+    provider       TEXT NOT NULL,
+    event_uid      TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    start_at       TEXT NOT NULL,
+    end_at         TEXT NOT NULL,
+    tz             TEXT NOT NULL DEFAULT 'UTC',
+    busy_status    TEXT NOT NULL DEFAULT 'busy',
+    attendees_json TEXT NOT NULL DEFAULT '[]',
+    updated_at     TEXT NOT NULL,
+    UNIQUE (account_id, event_uid)
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_calendar_window ON calendar_events(start_at, end_at)',
+  `CREATE TABLE IF NOT EXISTS calendar_proposals (
+    id           TEXT PRIMARY KEY,
+    message_id   INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    slots_json   TEXT NOT NULL,
+    chosen_slot  TEXT,
+    status       TEXT NOT NULL DEFAULT 'proposed',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS scroll_manifests (
+    id              INTEGER PRIMARY KEY,
+    account_id      TEXT NOT NULL REFERENCES accounts(id),
+    provider        TEXT NOT NULL,
+    file_id         TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    mime_type       TEXT NOT NULL,
+    size_bytes      INTEGER NOT NULL DEFAULT 0,
+    modified_at     TEXT NOT NULL,
+    web_url         TEXT,
+    shared_external INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, file_id)
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_scrolls_modified ON scroll_manifests(modified_at DESC)',
+  `CREATE TABLE IF NOT EXISTS game_profile (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    clarity_xp      INTEGER NOT NULL DEFAULT 0,
+    rank_key        TEXT NOT NULL DEFAULT 'dawnlight',
+    streak_days     INTEGER NOT NULL DEFAULT 0,
+    accuracy_shield INTEGER NOT NULL DEFAULT 1,
+    charms_json     TEXT NOT NULL DEFAULT '[]',
+    culls_count     INTEGER NOT NULL DEFAULT 0,
+    updated_at      TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS game_events (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    at            TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    combo_mult    REAL NOT NULL DEFAULT 1.0,
+    clarity_delta INTEGER NOT NULL DEFAULT 0,
+    target_ref    TEXT,
+    detail        TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_game_events_at ON game_events(at DESC)',
+  `CREATE TABLE IF NOT EXISTS approval_queue (
+    id            TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    payload_text  TEXT NOT NULL,
+    digest_sha256 TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending',
+    recall_until  TEXT,
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_approval_state ON approval_queue(state)',
+  `CREATE TABLE IF NOT EXISTS actions (
+    id         INTEGER PRIMARY KEY,
+    at         TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    detail     TEXT,
+    ok         INTEGER NOT NULL DEFAULT 1
+  )`,
+];
+
+/** Applies schema statements idempotently inside one portable transaction. */
+export function migrateSql(sql: Sql): void {
+  sql.transaction(() => {
+    for (const stmt of SCHEMA_STATEMENTS) {
+      sql.run(stmt);
+    }
+    sql.run(
+      "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      SCHEMA_VERSION,
+    );
+  });
+}

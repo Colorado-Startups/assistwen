@@ -1,11 +1,16 @@
--- Mailhub store. Headers and plain-text bodies only: no HTML, no attachment bytes.
+-- Mailadriel store. Headers and plain-text bodies only: no HTML, no attachment bytes.
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS accounts (
   id           TEXT PRIMARY KEY,
   address      TEXT NOT NULL,
-  kind         TEXT NOT NULL,              -- 'imap' | 'graph'
+  kind         TEXT NOT NULL,              -- 'imap' | 'graph' | 'google' | 'icloud'
   sync_cursor  TEXT,
   last_sync_at TEXT
 );
@@ -104,11 +109,94 @@ CREATE TABLE IF NOT EXISTS drafts (
   sent_at       TEXT
 );
 
--- Append-only mutation audit log. Never records message deletions.
+-- Calendar events (normalized free/busy + metadata; no remote write without approval).
+CREATE TABLE IF NOT EXISTS calendar_events (
+  id             INTEGER PRIMARY KEY,
+  account_id     TEXT NOT NULL REFERENCES accounts(id),
+  provider       TEXT NOT NULL,            -- 'google' | 'microsoft' | 'icloud'
+  event_uid      TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  start_at       TEXT NOT NULL,            -- ISO 8601 UTC
+  end_at         TEXT NOT NULL,            -- ISO 8601 UTC
+  tz             TEXT NOT NULL DEFAULT 'UTC',
+  busy_status    TEXT NOT NULL DEFAULT 'busy',
+  attendees_json TEXT NOT NULL DEFAULT '[]',
+  updated_at     TEXT NOT NULL,
+  UNIQUE (account_id, event_uid)
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_window ON calendar_events(start_at, end_at);
+
+-- Inline 3-chip calendar proposals linked to an inbox thread.
+CREATE TABLE IF NOT EXISTS calendar_proposals (
+  id           TEXT PRIMARY KEY,
+  message_id   INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+  title        TEXT NOT NULL,
+  slots_json   TEXT NOT NULL,              -- JSON array of 3 proposed slots
+  chosen_slot  TEXT,
+  status       TEXT NOT NULL DEFAULT 'proposed', -- proposed|approved|cancelled
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+
+-- Drive scroll manifests (metadata only; file bytes remain on remote drive).
+CREATE TABLE IF NOT EXISTS scroll_manifests (
+  id              INTEGER PRIMARY KEY,
+  account_id      TEXT NOT NULL REFERENCES accounts(id),
+  provider        TEXT NOT NULL,           -- 'google' | 'onedrive' | 'icloud' | 'local'
+  file_id         TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  mime_type       TEXT NOT NULL,
+  size_bytes      INTEGER NOT NULL DEFAULT 0,
+  modified_at     TEXT NOT NULL,
+  web_url         TEXT,
+  shared_external INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (account_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scrolls_modified ON scroll_manifests(modified_at DESC);
+
+-- Mirror Spire v2 player progression (single profile row per workspace store).
+CREATE TABLE IF NOT EXISTS game_profile (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  clarity_xp      INTEGER NOT NULL DEFAULT 0,
+  rank_key        TEXT NOT NULL DEFAULT 'dawnlight',
+  streak_days     INTEGER NOT NULL DEFAULT 0,
+  accuracy_shield INTEGER NOT NULL DEFAULT 1,
+  charms_json     TEXT NOT NULL DEFAULT '[]',
+  culls_count     INTEGER NOT NULL DEFAULT 0,
+  updated_at      TEXT NOT NULL
+);
+
+-- Mirror Spire event ledger for streak, combo, and cull telemetry.
+CREATE TABLE IF NOT EXISTS game_events (
+  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+  at            TEXT NOT NULL,
+  kind          TEXT NOT NULL,             -- triage|reply|calendar|scroll|cull|recall|boss
+  combo_mult    REAL NOT NULL DEFAULT 1.0,
+  clarity_delta INTEGER NOT NULL DEFAULT 0,
+  target_ref    TEXT,
+  detail        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_game_events_at ON game_events(at DESC);
+
+-- Digest-pinned Wax Seal approval queue with 10-second pre-release Recall window.
+CREATE TABLE IF NOT EXISTS approval_queue (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,             -- reply|calendar|unsubscribe|scroll
+  title         TEXT NOT NULL,
+  payload_text  TEXT NOT NULL,             -- Plain text only; never HTML
+  digest_sha256 TEXT NOT NULL,
+  state         TEXT NOT NULL DEFAULT 'pending', -- pending|sealed|recalled|released|cancelled
+  recall_until  TEXT,
+  created_at    TEXT NOT NULL,
+  decided_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approval_state ON approval_queue(state);
+
+-- Append-only mutation audit log. Never purges indexed correspondence rows.
 CREATE TABLE IF NOT EXISTS actions (
   id         INTEGER PRIMARY KEY,
   at         TEXT NOT NULL,
-  kind       TEXT NOT NULL,                -- sync|move|flag|tag|unsubscribe|send|draft
+  kind       TEXT NOT NULL,                -- sync|move|flag|tag|unsubscribe|send|draft|calendar|scroll
   target     TEXT NOT NULL,
   detail     TEXT,
   ok         INTEGER NOT NULL DEFAULT 1
