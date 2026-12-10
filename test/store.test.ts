@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDb, logAction } from '../src/store/db.ts';
-import { upsertMessage, threadKeyFor, senderHistory, ownerHasRepliedTo, search } from '../src/store/messages.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { openDb, openSql, logAction } from '../src/store/db.ts';
+import { durableSql, type DurableStorage, type SqlValue } from '../src/store/sql.ts';
+import { SCHEMA_STATEMENTS, SCHEMA_VERSION, migrateSql } from '../src/store/schema-statements.ts';
+import {
+  upsertMessage,
+  threadKeyFor,
+  senderHistory,
+  ownerHasRepliedTo,
+  search,
+  upsertCalendarEvent,
+  listCalendarWindow,
+  upsertScrollManifest,
+  enqueueApproval,
+  decideApproval,
+} from '../src/store/messages.ts';
 import type { MessageRow } from '../src/store/messages.ts';
 
 function db() {
@@ -9,6 +23,29 @@ function db() {
   d.prepare("INSERT INTO accounts (id,address,kind) VALUES ('primary','alias@example.com','imap')").run();
   d.prepare("INSERT INTO accounts (id,address,kind) VALUES ('legacy','legacy@example.com','imap')").run();
   return d;
+}
+
+function mockDurableStorage(): DurableStorage {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec('PRAGMA foreign_keys = ON');
+  return {
+    sql: {
+      exec: (query: string, ...bindings: SqlValue[]) => ({
+        toArray: () => raw.prepare(query).all(...bindings) as Record<string, SqlValue>[],
+      }),
+    },
+    transactionSync: <T>(fn: () => T): T => {
+      raw.exec('BEGIN IMMEDIATE');
+      try {
+        const res = fn();
+        raw.exec('COMMIT');
+        return res;
+      } catch (err) {
+        raw.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
 }
 
 const msg = (o: Partial<MessageRow>): MessageRow => ({
@@ -94,4 +131,151 @@ test('actions log is append-only and records no deletes', () => {
   const kinds = (d.prepare('SELECT kind FROM actions').all() as { kind: string }[]).map((r) => r.kind);
   assert.deepEqual(kinds, ['sync', 'move']);
   assert.equal(kinds.filter((k) => k === 'delete').length, 0);
+});
+
+test('portable durableSql and openSql initialize identical tables and support calendar, scrolls, game, and approvals', () => {
+  const durable = durableSql(mockDurableStorage());
+  migrateSql(durable);
+  assert.ok(SCHEMA_STATEMENTS.length >= 20);
+  const ver = durable.all<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'")[0]?.value;
+  assert.equal(ver, SCHEMA_VERSION);
+
+  const opened = openSql(':memory:');
+  const tablesFromNode = opened.sql
+    .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'messages_fts%' ORDER BY name")
+    .map((r) => r.name);
+  const tablesFromDurable = durable
+    .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'messages_fts%' ORDER BY name")
+    .map((r) => r.name);
+  assert.deepEqual(tablesFromDurable, tablesFromNode);
+  for (const required of ['calendar_events', 'calendar_proposals', 'scroll_manifests', 'game_profile', 'game_events', 'approval_queue']) {
+    assert.ok(tablesFromDurable.includes(required), `missing table ${required}`);
+  }
+
+  durable.run("INSERT INTO accounts (id, address, kind) VALUES ('gcal', 'owner@example.com', 'google')");
+  upsertCalendarEvent(durable, {
+    accountId: 'gcal',
+    provider: 'google',
+    eventUid: 'ev-1',
+    title: 'Design Sync',
+    startAt: '2026-12-10T16:00:00Z',
+    endAt: '2026-12-10T16:30:00Z',
+    tz: 'America/Denver',
+    attendees: ['alex@example.org'],
+  });
+  const win = listCalendarWindow(durable, '2026-12-10T15:00:00Z', '2026-12-10T18:00:00Z');
+  assert.equal(win.length, 1);
+  assert.equal(win[0]?.['title'], 'Design Sync');
+
+  upsertScrollManifest(durable, {
+    accountId: 'gcal',
+    provider: 'google',
+    fileId: 'drive-42',
+    name: 'Q4-Roadmap.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 420_000,
+    modifiedAt: '2026-12-10T14:00:00Z',
+    sharedExternal: false,
+  });
+  const scrolls = durable.all<{ name: string }>('SELECT name FROM scroll_manifests WHERE file_id = ?', 'drive-42');
+  assert.equal(scrolls[0]?.name, 'Q4-Roadmap.pdf');
+
+  durable.run(
+    "INSERT INTO game_profile (id, clarity_xp, rank_key, streak_days, accuracy_shield, charms_json, culls_count, updated_at) VALUES (1, 150, 'dawnlight', 3, 1, '[]', 2, ?)",
+    '2026-12-10T15:00:00Z',
+  );
+  durable.run(
+    "INSERT INTO game_events (at, kind, combo_mult, clarity_delta, target_ref) VALUES (?, 'triage', 1.5, 45, '<m1@example.com>')",
+    '2026-12-10T15:01:00Z',
+  );
+  assert.equal(durable.all<{ clarity_xp: number }>('SELECT clarity_xp FROM game_profile WHERE id = 1')[0]?.clarity_xp, 150);
+
+  enqueueApproval(durable, {
+    id: 'wax-1',
+    kind: 'reply',
+    title: 'Reply to Alex',
+    payloadText: 'See attached Q4 roadmap.',
+    digestSha256: 'abc123digest',
+    recallUntil: '2026-12-10T15:05:10Z',
+  });
+  // Direct skip from pending -> released must fail
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'released'), false);
+  // Wrong digest must fail
+  assert.equal(decideApproval(durable, 'wax-1', 'wrong-digest', 'sealed'), false);
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'sealed'), true);
+  assert.equal(durable.all<{ state: string }>("SELECT state FROM approval_queue WHERE id = 'wax-1'")[0]?.state, 'sealed');
+
+  // Re-enqueue cannot mutate an already sealed approval item
+  enqueueApproval(durable, {
+    id: 'wax-1',
+    kind: 'calendar',
+    title: 'Tampered',
+    payloadText: 'Malicious payload',
+    digestSha256: 'evil-digest',
+  });
+  const sealedRow = durable.all<{ title: string; digest_sha256: string; kind: string }>(
+    "SELECT title, digest_sha256, kind FROM approval_queue WHERE id = 'wax-1'",
+  )[0]!;
+  assert.equal(sealedRow.title, 'Reply to Alex');
+  assert.equal(sealedRow.digest_sha256, 'abc123digest');
+  assert.equal(sealedRow.kind, 'reply');
+
+  // Terminal states (recalled / cancelled / released) cannot re-transition
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'recalled'), true);
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'released'), false);
+  assert.equal(decideApproval(durable, 'wax-1', 'abc123digest', 'sealed'), false);
+
+  enqueueApproval(durable, {
+    id: 'wax-2',
+    kind: 'scroll',
+    title: 'Cancel test',
+    payloadText: 'Clean text',
+    digestSha256: 'wax2digest',
+  });
+  assert.equal(decideApproval(durable, 'wax-2', 'wax2digest', 'cancelled'), true);
+  assert.equal(decideApproval(durable, 'wax-2', 'wax2digest', 'released'), false);
+  opened.close();
+});
+
+test('nested nodeSql transactions roll back inner savepoints cleanly', () => {
+  const opened = openSql(':memory:');
+  opened.sql.run("INSERT INTO accounts (id, address, kind) VALUES ('acc', 'owner@example.com', 'imap')");
+  opened.sql.transaction(() => {
+    opened.sql.run(
+      "INSERT INTO game_events (at, kind, combo_mult, clarity_delta, target_ref) VALUES ('2026-12-10T10:00:00Z', 'triage', 1.0, 20, 'outer')",
+    );
+    assert.throws(() => {
+      opened.sql.transaction(() => {
+        opened.sql.run(
+          "INSERT INTO game_events (at, kind, combo_mult, clarity_delta, target_ref) VALUES ('2026-12-10T10:00:01Z', 'triage', 1.0, 99, 'inner')",
+        );
+        throw new Error('boom');
+      });
+    });
+  });
+  const refs = opened.sql.all<{ target_ref: string }>('SELECT target_ref FROM game_events').map((r) => r.target_ref);
+  assert.deepEqual(refs, ['outer']);
+  opened.close();
+});
+
+test('indexed query on 200 synthetic messages completes under 5ms', () => {
+  const d = db();
+  d.exec('BEGIN IMMEDIATE');
+  for (let i = 0; i < 200; i += 1) {
+    upsertMessage(d, msg({
+      messageId: `<perf-${i}@example.com>`,
+      threadKey: `topic-${i % 20}`,
+      subject: `Status Update ${i}`,
+      bodyText: `Message body ${i} regarding quarterly planning.`,
+      senderClass: i % 5 === 0 ? 'personal' : 'notification',
+      date: `2026-12-01T${String(i % 24).padStart(2, '0')}:00:00Z`,
+    }));
+  }
+  d.exec('COMMIT');
+  const start = performance.now();
+  const rows = d.prepare('SELECT id, message_id FROM messages WHERE sender_class = ? ORDER BY date DESC LIMIT 20').all('personal');
+  const elapsedMs = performance.now() - start;
+  assert.equal(rows.length, 20);
+  assert.ok(elapsedMs < 5, `expected indexed query < 5ms, got ${elapsedMs.toFixed(2)}ms`);
+  d.close();
 });
