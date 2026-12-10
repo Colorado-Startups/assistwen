@@ -86,13 +86,13 @@ export default {
         return json({ error: 'Owner authorization required' }, 401);
       }
       const body = await request.text();
-      return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', body }));
+      return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', headers: request.headers, body }));
     }
 
     if (u.pathname === '/token') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       const raw = await request.text();
-      return stub.fetch(new Request(`${u.origin}/oauth/token`, { method: 'POST', body: raw }));
+      return stub.fetch(new Request(`${u.origin}/oauth/token`, { method: 'POST', headers: request.headers, body: raw }));
     }
 
     if (u.pathname === '/link' || u.pathname.startsWith('/link/')) {

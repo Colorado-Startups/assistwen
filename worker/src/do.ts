@@ -77,10 +77,10 @@ export class MailadrielSpire {
     }
   }
 
-  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS to prevent storage exhaustion. */
+  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS (FIFO eviction via rowid). */
   saveDcrClient(client: RegisteredClient): void {
     this.sql.transaction(() => {
-      const existing = this.sql.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'oauth_client:%' ORDER BY key ASC");
+      const existing = this.sql.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'oauth_client:%' ORDER BY rowid ASC");
       while (existing.length >= MAX_DCR_CLIENTS) {
         const oldest = existing.shift();
         if (oldest) this.sql.run('DELETE FROM meta WHERE key = ?', oldest.key);
@@ -289,13 +289,13 @@ export class MailadrielSpire {
     }
 
     if (u.pathname === '/oauth/authorize' && request.method === 'POST') {
-      const { clientId, redirectUri, codeChallenge, state, scope } = (await request.json()) as {
-        clientId?: string;
-        redirectUri?: string;
-        codeChallenge?: string;
-        state?: string;
-        scope?: string;
-      };
+      let body: { clientId?: string; redirectUri?: string; codeChallenge?: string; state?: string; scope?: string };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const { clientId, redirectUri, codeChallenge, state, scope } = body;
       const registered = clientId ? this.getDcrClient(clientId) : null;
       if (!registered || !redirectUri || !registered.redirectUris.includes(redirectUri) || !codeChallenge) {
         return json({ error: 'invalid_request' }, 400);
@@ -318,22 +318,43 @@ export class MailadrielSpire {
     }
 
     if (u.pathname === '/oauth/token' && request.method === 'POST') {
-      const body = (await request.json()) as {
-        grant_type?: string;
-        code?: string;
-        client_id?: string;
-        redirect_uri?: string;
-        code_verifier?: string;
-      };
-      if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
+      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+      const raw = await request.text();
+      let grantType: string | undefined;
+      let code: string | undefined;
+      let clientId: string | undefined;
+      let redirectUri: string | undefined;
+      let codeVerifier: string | undefined;
+
+      try {
+        if (ct.includes('application/json') || raw.trimStart().startsWith('{')) {
+          const obj = JSON.parse(raw) as Record<string, unknown>;
+          grantType = typeof obj['grant_type'] === 'string' ? obj['grant_type'] : undefined;
+          code = typeof obj['code'] === 'string' ? obj['code'] : undefined;
+          clientId = typeof obj['client_id'] === 'string' ? obj['client_id'] : undefined;
+          redirectUri = typeof obj['redirect_uri'] === 'string' ? obj['redirect_uri'] : undefined;
+          codeVerifier = typeof obj['code_verifier'] === 'string' ? obj['code_verifier'] : undefined;
+        } else {
+          const params = new URLSearchParams(raw);
+          grantType = params.get('grant_type') ?? undefined;
+          code = params.get('code') ?? undefined;
+          clientId = params.get('client_id') ?? undefined;
+          redirectUri = params.get('redirect_uri') ?? undefined;
+          codeVerifier = params.get('code_verifier') ?? undefined;
+        }
+      } catch {
         return json({ error: 'invalid_request' }, 400);
       }
-      const record = this.consumeAuthCode(body.code);
+
+      if (grantType !== 'authorization_code' || !code || !clientId || !redirectUri || !codeVerifier) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      const record = this.consumeAuthCode(code);
       if (!record) return json({ error: 'invalid_grant' }, 400);
       const valid = await verifyPkceCodeExchange(record, {
-        clientId: body.client_id,
-        redirectUri: body.redirect_uri,
-        codeVerifier: body.code_verifier,
+        clientId,
+        redirectUri,
+        codeVerifier,
       });
       if (!valid) return json({ error: 'invalid_grant' }, 400);
       const accessToken = this.issueAccessToken(record.scope);

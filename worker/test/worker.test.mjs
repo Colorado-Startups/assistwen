@@ -255,20 +255,31 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   const tokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
         grant_type: 'authorization_code',
         code,
         client_id: clientId,
         redirect_uri: 'http://127.0.0.1:4555/callback',
         code_verifier: verifier,
-      }),
+      }).toString(),
     }),
     env,
   );
   assert.equal(tokenRes.status, 200);
   const { access_token: oauthToken } = await tokenRes.json();
   assert.match(oauthToken, /^mdr_/);
+
+  // Malformed JSON returns 400 invalid_request rather than 500
+  const malformedToken = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{bad json',
+    }),
+    env,
+  );
+  assert.equal(malformedToken.status, 400);
 
   // Test /mcp batch with OAuth-issued token: ping, notification skipped, unknown tool returns HTTP 200 JSON-RPC -32601,
   // calendar offset conflict avoided, scrolls leak checked, and /link/publish + /link/decide validated
