@@ -61,6 +61,11 @@ export const MIRROR_CHARMS: readonly CharmDef[] = [
   { id: 'radiant_spire', name: 'Radiant Spire', bonusLabel: '3.0x multiplier on clean 5-card hand' },
 ];
 
+const VALID_CHARMS = new Set<string>(MIRROR_CHARMS.map((c) => c.id));
+const VALID_INTENTS = new Set<string>(['vip', 'calendar', 'scroll', 'sweep', 'draft']);
+const VALID_RECALL_KINDS = new Set<string>(['reply', 'calendar', 'unsubscribe', 'scroll']);
+const VALID_RECALL_STATUS = new Set<string>(['pending_recall', 'recalled', 'released']);
+
 export interface StormBossDef {
   readonly id: string;
   readonly wave: number;
@@ -98,6 +103,16 @@ export interface HandCard {
   readonly minutesSaved?: number;
 }
 
+export interface RecallDelta {
+  readonly clarityDelta: number;
+  readonly clearedDelta: number;
+  readonly repliedDelta: number;
+  readonly scheduledDelta: number;
+  readonly scrollsDelta: number;
+  readonly cullsDelta: number;
+  readonly minutesDelta: number;
+}
+
 export interface RecallTicket {
   readonly id: string;
   readonly kind: 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
@@ -105,6 +120,7 @@ export interface RecallTicket {
   readonly createdAtMs: number;
   readonly releaseAtMs: number;
   readonly status: 'pending_recall' | 'recalled' | 'released';
+  readonly reversal?: RecallDelta;
 }
 
 export interface QuietSpireReport {
@@ -125,6 +141,7 @@ export interface SpireState {
   readonly clarityXp: number;
   readonly streakDays: number;
   readonly cleanChain: number;
+  readonly handClears: number;
   readonly accuracyShield: number;
   readonly maxShield: number;
   readonly charms: CharmId[];
@@ -147,7 +164,7 @@ export interface DispatchOutcome {
   readonly comboMultiplier: number;
   readonly clarityDelta: number;
   readonly rankPromotedTo: RankKey | null;
-  readonly unlockedCharm: CharmId | null;
+  readonly unlockedCharms: CharmId[];
   readonly bossDefeated: string | null;
 }
 
@@ -162,6 +179,7 @@ export function createInitialSpireState(
     clarityXp: 0,
     streakDays: 1,
     cleanChain: 0,
+    handClears: 0,
     accuracyShield: 1,
     maxShield: 2,
     charms: ['dawn_shield'],
@@ -214,19 +232,28 @@ export function dealIntentHand(state: SpireState, candidates: readonly HandCard[
   const hand = [...candidates]
     .sort((a, b) => priority[a.intent] - priority[b.intent])
     .slice(0, 5);
-  return { ...state, hand, updatedAt: nowIso };
+  return { ...state, hand, handClears: 0, updatedAt: nowIso };
 }
 
-function comboKeyForAction(action: TriageAction): keyof typeof COMBO_MULTIPLIERS {
-  switch (action) {
-    case 'reply':
-      return 'swift_reply';
-    case 'schedule':
-      return 'time_turner';
-    case 'full_house':
-      return 'radiant_full_house';
+function waveMatchesAction(
+  waveIndex: number,
+  action: TriageAction,
+  card: HandCard,
+  verifiedCull: boolean,
+): boolean {
+  switch (waveIndex) {
+    case 0:
+      return (action === 'unsubscribe' && verifiedCull) || (action === 'archive' && card.intent === 'sweep');
+    case 1:
+      return action === 'schedule' || action === 'full_house';
+    case 2:
+      return action === 'attach_scroll' || action === 'full_house';
+    case 3:
+      return (action === 'reply' && card.intent === 'vip') || action === 'full_house';
+    case 4:
+      return action !== 'defer';
     default:
-      return 'clean_clear';
+      return false;
   }
 }
 
@@ -238,39 +265,74 @@ export function applyTriageAction(
   options: { nowIso: string; verifiedCull?: boolean } = { nowIso: '2026-12-10T00:00:00Z' },
 ): DispatchOutcome {
   const card = state.hand.find((c) => c.id === cardId);
-  const nextHand = state.hand.filter((c) => c.id !== cardId);
-  const prevRank = rankForClarity(state.clarityXp).key;
+  if (!card) {
+    return {
+      state,
+      comboName: 'No-Op',
+      comboMultiplier: 0,
+      clarityDelta: 0,
+      rankPromotedTo: null,
+      unlockedCharms: [],
+      bossDefeated: null,
+    };
+  }
 
-  let comboKey = comboKeyForAction(action);
+  const nextHand = state.hand.filter((c) => c.id !== cardId);
+  if (action === 'defer') {
+    return {
+      state: { ...state, hand: nextHand, updatedAt: options.nowIso },
+      comboName: 'Deferred',
+      comboMultiplier: 0,
+      clarityDelta: 0,
+      rankPromotedTo: null,
+      unlockedCharms: [],
+      bossDefeated: null,
+    };
+  }
+
+  const prevRank = rankForClarity(state.clarityXp).key;
+  const fullHouseQualified = action === 'full_house' && state.handClears === 4 && nextHand.length === 0;
+  let comboKey: keyof typeof COMBO_MULTIPLIERS;
+  if (fullHouseQualified) {
+    comboKey = 'radiant_full_house';
+  } else if (action === 'full_house' || action === 'reply') {
+    comboKey = 'swift_reply';
+  } else if (action === 'schedule') {
+    comboKey = 'time_turner';
+  } else {
+    comboKey = 'clean_clear';
+  }
+
   const combo = COMBO_MULTIPLIERS[comboKey]!;
   let clarityDelta = Math.round(combo.baseClarity * combo.mult);
 
   const charms = [...state.charms];
-  let unlockedCharm: CharmId | null = null;
+  const unlockedCharms: CharmId[] = [];
   const grantCharm = (id: CharmId) => {
     if (!charms.includes(id)) {
       charms.push(id);
-      unlockedCharm = id;
+      unlockedCharms.push(id);
     }
   };
 
   let cullsCount = state.cullsCount;
-  if (action === 'unsubscribe' && options.verifiedCull !== false) {
+  const verifiedCull = options.verifiedCull !== false;
+  if (action === 'unsubscribe' && verifiedCull) {
     cullsCount += 1;
     clarityDelta += DECK_CULL_CLARITY;
     if (charms.includes('sweep_lantern')) clarityDelta += 15;
     if (cullsCount >= 3) grantCharm('sweep_lantern');
   }
 
-  if (action === 'reply' && card?.intent === 'vip') {
+  if ((action === 'reply' || action === 'full_house') && card.intent === 'vip') {
     if (charms.includes('vip_beacon')) clarityDelta += 10;
     grantCharm('vip_beacon');
   }
-  if (action === 'schedule') grantCharm('chrono_glass');
+  if (action === 'schedule' || fullHouseQualified) grantCharm('chrono_glass');
   if (action === 'attach_scroll' || action === 'full_house') grantCharm('scroll_binder');
-  if (action === 'full_house') grantCharm('radiant_spire');
+  if (fullHouseQualified) grantCharm('radiant_spire');
 
-  const cleanChain = action === 'defer' ? state.cleanChain : state.cleanChain + 1;
+  const cleanChain = state.cleanChain + 1;
   const accuracyShield =
     cleanChain > 0 && cleanChain % 5 === 0 && state.accuracyShield < state.maxShield
       ? state.accuracyShield + 1
@@ -278,18 +340,21 @@ export function applyTriageAction(
 
   const currentWave = STORM_BOSS_WAVES[state.bossWaveIndex];
   let bossWaveIndex = state.bossWaveIndex;
-  let bossProgress = action === 'defer' ? state.bossProgress : state.bossProgress + 1;
+  let bossProgress = state.bossProgress;
   let bossDefeated: string | null = null;
-  if (currentWave && bossProgress >= currentWave.targetClears) {
-    clarityDelta += currentWave.bonusClarity;
-    bossDefeated = currentWave.name;
-    bossProgress = 0;
-    bossWaveIndex = Math.min(STORM_BOSS_WAVES.length - 1, state.bossWaveIndex + 1);
+  if (currentWave && waveMatchesAction(state.bossWaveIndex, action, card, verifiedCull)) {
+    bossProgress += 1;
+    if (bossProgress >= currentWave.targetClears) {
+      clarityDelta += currentWave.bonusClarity;
+      bossDefeated = currentWave.name;
+      bossProgress = 0;
+      bossWaveIndex = state.bossWaveIndex + 1;
+    }
   }
 
   const nextClarity = state.clarityXp + clarityDelta;
   const nextRank = rankForClarity(nextClarity).key;
-  if (nextRank === 'silverglass' || nextRank === 'radiant_spire') {
+  if (nextRank === 'radiant_spire') {
     grantCharm('radiant_spire');
   }
 
@@ -297,16 +362,17 @@ export function applyTriageAction(
     ...state,
     clarityXp: nextClarity,
     cleanChain,
+    handClears: state.handClears + 1,
     accuracyShield,
     charms,
     cullsCount,
     bossWaveIndex,
     bossProgress,
-    clearedCount: state.clearedCount + (action === 'defer' ? 0 : 1),
+    clearedCount: state.clearedCount + 1,
     repliedCount: state.repliedCount + (action === 'reply' || action === 'full_house' ? 1 : 0),
-    scheduledCount: state.scheduledCount + (action === 'schedule' || action === 'full_house' ? 1 : 0),
+    scheduledCount: state.scheduledCount + (action === 'schedule' || fullHouseQualified ? 1 : 0),
     scrollsAttached: state.scrollsAttached + (action === 'attach_scroll' || action === 'full_house' ? 1 : 0),
-    minutesReclaimed: state.minutesReclaimed + (card?.minutesSaved ?? (action === 'defer' ? 0 : 3)),
+    minutesReclaimed: state.minutesReclaimed + (card.minutesSaved ?? 3),
     hand: nextHand,
     updatedAt: options.nowIso,
   };
@@ -317,15 +383,15 @@ export function applyTriageAction(
     comboMultiplier: combo.mult,
     clarityDelta,
     rankPromotedTo: nextRank !== prevRank ? nextRank : null,
-    unlockedCharm,
+    unlockedCharms,
     bossDefeated,
   };
 }
 
-/** Queues a 10-second pre-release Recall ticket after the owner approves in Wax Seal. */
+/** Queues a 10-second pre-release Recall ticket with optional reversible stats delta. */
 export function startRecallWindow(
   state: SpireState,
-  ticket: { id: string; kind: RecallTicket['kind']; summary: string },
+  ticket: { id: string; kind: RecallTicket['kind']; summary: string; reversal?: RecallDelta },
   nowMs: number,
   nowIso: string,
 ): SpireState {
@@ -336,6 +402,7 @@ export function startRecallWindow(
     createdAtMs: nowMs,
     releaseAtMs: nowMs + RECALL_WINDOW_MS,
     status: 'pending_recall',
+    ...(ticket.reversal ? { reversal: ticket.reversal } : {}),
   };
   return {
     ...state,
@@ -345,7 +412,7 @@ export function startRecallWindow(
 }
 
 /**
- * Cancels a sealed action within its 10-second Recall countdown.
+ * Cancels a sealed action within its 10-second Recall countdown and reverts any staged counters.
  * Accuracy Shield absorbs the undo so cleanChain stays intact when a shield is available.
  */
 export function recallPendingAction(
@@ -362,9 +429,17 @@ export function recallPendingAction(
     r.id === ticketId ? { ...r, status: 'recalled' as const } : r,
   );
   const shieldUsed = state.accuracyShield > 0;
+  const rev = target.reversal;
   return {
     state: {
       ...state,
+      clarityXp: Math.max(0, state.clarityXp - (rev?.clarityDelta ?? 0)),
+      clearedCount: Math.max(0, state.clearedCount - (rev?.clearedDelta ?? 0)),
+      repliedCount: Math.max(0, state.repliedCount - (rev?.repliedDelta ?? 0)),
+      scheduledCount: Math.max(0, state.scheduledCount - (rev?.scheduledDelta ?? 0)),
+      scrollsAttached: Math.max(0, state.scrollsAttached - (rev?.scrollsDelta ?? 0)),
+      cullsCount: Math.max(0, state.cullsCount - (rev?.cullsDelta ?? 0)),
+      minutesReclaimed: Math.max(0, state.minutesReclaimed - (rev?.minutesDelta ?? 0)),
       accuracyShield: shieldUsed ? state.accuracyShield - 1 : 0,
       cleanChain: shieldUsed ? state.cleanChain : 0,
       recalls,
@@ -408,37 +483,109 @@ export function serializeSpireState(state: SpireState): string {
   return JSON.stringify(state, null, 2);
 }
 
-/** Validates and parses `.mailadriel/spire.json` schema v1 without trusting arbitrary input. */
+function readNonNegInt(v: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (v === undefined) return fallback;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) {
+    throw new Error('Invalid non-negative integer field in spire.json');
+  }
+  return v;
+}
+
+/** Validates and parses `.mailadriel/spire.json` schema v1 strictly. */
 export function parseSpireState(raw: string): SpireState {
-  const parsed = JSON.parse(raw) as Partial<SpireState>;
-  if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1) {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed['schemaVersion'] !== 1) {
     throw new Error('Unsupported or invalid Mirror Spire schema version');
   }
-  if (typeof parsed.clarityXp !== 'number' || !Number.isFinite(parsed.clarityXp) || parsed.clarityXp < 0) {
-    throw new Error('Invalid clarityXp in spire.json');
-  }
-  if (parsed.mode !== 'relaxed_flow' && parsed.mode !== 'sprint_5min') {
+  const mode = parsed['mode'];
+  if (mode !== 'relaxed_flow' && mode !== 'sprint_5min') {
     throw new Error('Invalid play mode in spire.json');
   }
+  const clarityXp = readNonNegInt(parsed['clarityXp'], -1);
+  if (clarityXp < 0) throw new Error('Invalid clarityXp in spire.json');
+
+  const rawCharms = parsed['charms'];
+  if (rawCharms !== undefined && !Array.isArray(rawCharms)) throw new Error('Invalid charms list');
+  const charms = (rawCharms ?? []).map((c) => {
+    if (typeof c !== 'string' || !VALID_CHARMS.has(c)) throw new Error('Invalid charm entry in spire.json');
+    return c as CharmId;
+  });
+
+  const rawHand = parsed['hand'];
+  if (rawHand !== undefined && !Array.isArray(rawHand)) throw new Error('Invalid hand array');
+  const hand: HandCard[] = (rawHand ?? []).map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid card in spire.json');
+    const c = item as Record<string, unknown>;
+    if (
+      typeof c['id'] !== 'string' ||
+      typeof c['intent'] !== 'string' ||
+      !VALID_INTENTS.has(c['intent']) ||
+      typeof c['title'] !== 'string' ||
+      typeof c['fromAddr'] !== 'string'
+    ) {
+      throw new Error('Malformed card entry in spire.json');
+    }
+    return {
+      id: c['id'],
+      intent: c['intent'] as CardIntent,
+      title: c['title'],
+      fromAddr: c['fromAddr'],
+      ...(typeof c['minutesSaved'] === 'number' && Number.isFinite(c['minutesSaved']) && c['minutesSaved'] >= 0
+        ? { minutesSaved: c['minutesSaved'] }
+        : {}),
+    };
+  });
+
+  const rawRecalls = parsed['recalls'];
+  if (rawRecalls !== undefined && !Array.isArray(rawRecalls)) throw new Error('Invalid recalls array');
+  const recalls: RecallTicket[] = (rawRecalls ?? []).map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid recall ticket in spire.json');
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r['id'] !== 'string' ||
+      typeof r['kind'] !== 'string' ||
+      !VALID_RECALL_KINDS.has(r['kind']) ||
+      typeof r['summary'] !== 'string' ||
+      typeof r['createdAtMs'] !== 'number' ||
+      !Number.isFinite(r['createdAtMs']) ||
+      typeof r['releaseAtMs'] !== 'number' ||
+      !Number.isFinite(r['releaseAtMs']) ||
+      typeof r['status'] !== 'string' ||
+      !VALID_RECALL_STATUS.has(r['status'])
+    ) {
+      throw new Error('Malformed recall entry in spire.json');
+    }
+    const ticket: RecallTicket = {
+      id: r['id'],
+      kind: r['kind'] as RecallTicket['kind'],
+      summary: r['summary'],
+      createdAtMs: r['createdAtMs'],
+      releaseAtMs: r['releaseAtMs'],
+      status: r['status'] as RecallTicket['status'],
+    };
+    return ticket;
+  });
+
   return {
     schemaVersion: 1,
-    mode: parsed.mode,
-    clarityXp: parsed.clarityXp,
-    streakDays: typeof parsed.streakDays === 'number' ? parsed.streakDays : 1,
-    cleanChain: typeof parsed.cleanChain === 'number' ? parsed.cleanChain : 0,
-    accuracyShield: typeof parsed.accuracyShield === 'number' ? parsed.accuracyShield : 0,
-    maxShield: typeof parsed.maxShield === 'number' ? parsed.maxShield : 2,
-    charms: Array.isArray(parsed.charms) ? (parsed.charms as CharmId[]) : [],
-    cullsCount: typeof parsed.cullsCount === 'number' ? parsed.cullsCount : 0,
-    bossWaveIndex: typeof parsed.bossWaveIndex === 'number' ? parsed.bossWaveIndex : 0,
-    bossProgress: typeof parsed.bossProgress === 'number' ? parsed.bossProgress : 0,
-    clearedCount: typeof parsed.clearedCount === 'number' ? parsed.clearedCount : 0,
-    repliedCount: typeof parsed.repliedCount === 'number' ? parsed.repliedCount : 0,
-    scheduledCount: typeof parsed.scheduledCount === 'number' ? parsed.scheduledCount : 0,
-    scrollsAttached: typeof parsed.scrollsAttached === 'number' ? parsed.scrollsAttached : 0,
-    minutesReclaimed: typeof parsed.minutesReclaimed === 'number' ? parsed.minutesReclaimed : 0,
-    hand: Array.isArray(parsed.hand) ? (parsed.hand as HandCard[]) : [],
-    recalls: Array.isArray(parsed.recalls) ? (parsed.recalls as RecallTicket[]) : [],
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '2026-12-10T00:00:00Z',
+    mode,
+    clarityXp,
+    streakDays: readNonNegInt(parsed['streakDays'], 1),
+    cleanChain: readNonNegInt(parsed['cleanChain'], 0),
+    handClears: readNonNegInt(parsed['handClears'], 0, 5),
+    accuracyShield: readNonNegInt(parsed['accuracyShield'], 0, 10),
+    maxShield: readNonNegInt(parsed['maxShield'], 2, 10),
+    charms,
+    cullsCount: readNonNegInt(parsed['cullsCount'], 0),
+    bossWaveIndex: readNonNegInt(parsed['bossWaveIndex'], 0, STORM_BOSS_WAVES.length),
+    bossProgress: readNonNegInt(parsed['bossProgress'], 0, 10),
+    clearedCount: readNonNegInt(parsed['clearedCount'], 0),
+    repliedCount: readNonNegInt(parsed['repliedCount'], 0),
+    scheduledCount: readNonNegInt(parsed['scheduledCount'], 0),
+    scrollsAttached: readNonNegInt(parsed['scrollsAttached'], 0),
+    minutesReclaimed: readNonNegInt(parsed['minutesReclaimed'], 0),
+    hand,
+    recalls,
+    updatedAt: typeof parsed['updatedAt'] === 'string' ? parsed['updatedAt'] : '2026-12-10T00:00:00Z',
   };
 }

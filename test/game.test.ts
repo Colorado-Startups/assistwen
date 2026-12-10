@@ -46,94 +46,171 @@ test('dealIntentHand prioritizes vip -> calendar -> scroll -> draft -> sweep cap
   );
 });
 
-test('Balatro combos, Deck Culls, Charms, and Storm Boss waves award expected Clarity', () => {
-  let state = dealIntentHand(
+test('missing cardId is a zero-reward no-op and defer awards zero clarity or minutes', () => {
+  const s0 = dealIntentHand(
+    createInitialSpireState('2026-12-10T10:00:00Z'),
+    [{ id: 'k1', intent: 'draft', title: 'Later', fromAddr: 'peer@example.com', minutesSaved: 7 }],
+    '2026-12-10T10:00:00Z',
+  );
+  const noop = applyTriageAction(s0, 'missing-id', 'reply', { nowIso: '2026-12-10T10:00:05Z' });
+  assert.equal(noop.clarityDelta, 0);
+  assert.equal(noop.state.hand.length, 1);
+
+  const def = applyTriageAction(s0, 'k1', 'defer', { nowIso: '2026-12-10T10:00:06Z' });
+  assert.equal(def.comboName, 'Deferred');
+  assert.equal(def.clarityDelta, 0);
+  assert.equal(def.state.hand.length, 0);
+  assert.equal(def.state.clearedCount, 0);
+  assert.equal(def.state.minutesReclaimed, 0);
+});
+
+test('full_house requires a clean 5-card hand and awards multiple unlocked charms without overwrite', () => {
+  // Single-card hand cannot exploit 3.0x full_house
+  const oneCard = dealIntentHand(
+    createInitialSpireState('2026-12-10T10:00:00Z'),
+    [{ id: 'only', intent: 'scroll', title: 'One', fromAddr: 'a@example.com' }],
+    '2026-12-10T10:00:00Z',
+  );
+  const downgraded = applyTriageAction(oneCard, 'only', 'full_house', { nowIso: '2026-12-10T10:00:01Z' });
+  assert.equal(downgraded.comboName, 'Swift Reply');
+  assert.equal(downgraded.comboMultiplier, 1.5);
+  assert.deepEqual(downgraded.unlockedCharms, ['scroll_binder']);
+
+  // Clean 5-card hand finishing on card 5 earns Radiant Full House 3.0x + radiant_spire charm
+  let s = dealIntentHand(
     createInitialSpireState('2026-12-10T10:00:00Z', 'sprint_5min'),
     [
-      { id: 'v1', intent: 'vip', title: 'VIP Reply', fromAddr: 'vip@example.com', minutesSaved: 6 },
-      { id: 'cal1', intent: 'calendar', title: 'Time-Turner', fromAddr: 'team@example.com' },
-      { id: 's1', intent: 'sweep', title: 'Noise 1', fromAddr: 'n1@example.org' },
-      { id: 's2', intent: 'sweep', title: 'Noise 2', fromAddr: 'n2@example.org' },
-      { id: 's3', intent: 'sweep', title: 'Noise 3', fromAddr: 'n3@example.org' },
+      { id: 'c1', intent: 'vip', title: 'VIP', fromAddr: 'v@example.com' },
+      { id: 'c2', intent: 'calendar', title: 'Slot', fromAddr: 'c@example.com' },
+      { id: 'c3', intent: 'sweep', title: 'Noise', fromAddr: 'n@example.org' },
+      { id: 'c4', intent: 'draft', title: 'Note', fromAddr: 'd@example.com' },
+      { id: 'c5', intent: 'scroll', title: 'Deck + Time', fromAddr: 's@example.com' },
     ],
     '2026-12-10T10:00:00Z',
   );
-
-  const r1 = applyTriageAction(state, 'v1', 'reply', { nowIso: '2026-12-10T10:00:10Z' });
-  assert.equal(r1.comboName, 'Swift Reply');
-  assert.equal(r1.comboMultiplier, 1.5);
-  assert.equal(r1.unlockedCharm, 'vip_beacon');
-  assert.equal(r1.clarityDelta, 45);
-  state = r1.state;
-
-  const r2 = applyTriageAction(state, 'cal1', 'schedule', { nowIso: '2026-12-10T10:00:20Z' });
-  assert.equal(r2.comboName, 'Time-Turner');
-  assert.equal(r2.comboMultiplier, 2.0);
-  assert.equal(r2.clarityDelta, 80);
-  state = r2.state;
-
-  const r3 = applyTriageAction(state, 's1', 'unsubscribe', { nowIso: '2026-12-10T10:00:30Z', verifiedCull: true });
-  state = r3.state;
-  const r4 = applyTriageAction(state, 's2', 'unsubscribe', { nowIso: '2026-12-10T10:00:40Z', verifiedCull: true });
-  state = r4.state;
-  const r5 = applyTriageAction(state, 's3', 'unsubscribe', { nowIso: '2026-12-10T10:00:50Z', verifiedCull: true });
-  state = r5.state;
-
-  assert.equal(r5.unlockedCharm, 'sweep_lantern');
-  assert.equal(r5.bossDefeated, STORM_BOSS_WAVES[0]!.name);
-  assert.equal(state.cullsCount, 3);
-  assert.equal(r5.rankPromotedTo ?? rankForClarity(state.clarityXp).key, 'lantern');
-
-  const quiet = buildQuietSpireReport(state, 0);
-  assert.equal(quiet.quietSpireReached, true);
-  assert.equal(quiet.clearedCount, 5);
-  assert.equal(quiet.minutesReclaimed, 18);
+  s = applyTriageAction(s, 'c1', 'reply', { nowIso: '2026-12-10T10:00:01Z' }).state;
+  s = applyTriageAction(s, 'c2', 'schedule', { nowIso: '2026-12-10T10:00:02Z' }).state;
+  s = applyTriageAction(s, 'c3', 'archive', { nowIso: '2026-12-10T10:00:03Z' }).state;
+  s = applyTriageAction(s, 'c4', 'attach_scroll', { nowIso: '2026-12-10T10:00:04Z' }).state;
+  const fh = applyTriageAction(s, 'c5', 'full_house', { nowIso: '2026-12-10T10:00:05Z' });
+  assert.equal(fh.comboName, 'Radiant Full House');
+  assert.equal(fh.comboMultiplier, 3.0);
+  assert.equal(fh.clarityDelta, 180);
+  assert.ok(fh.unlockedCharms.includes('radiant_spire'));
+  assert.equal(buildQuietSpireReport(fh.state, 0).quietSpireReached, true);
 });
 
-test('10-second Undo Recall cancels safely and Accuracy Shield preserves cleanChain', () => {
-  let state = applyTriageAction(
-    dealIntentHand(
-      createInitialSpireState('2026-12-10T10:00:00Z'),
-      [{ id: 'fh1', intent: 'scroll', title: 'Proposal + Slot + Scroll', fromAddr: 'c@example.com' }],
-      '2026-12-10T10:00:00Z',
-    ),
-    'fh1',
-    'full_house',
-    { nowIso: '2026-12-10T10:00:05Z' },
-  ).state;
+test('Deck Culls ignore unverified unsubscribes and Storm Boss waves track matching wave objectives up to Wave 5 cap', () => {
+  let state = dealIntentHand(
+    createInitialSpireState('2026-12-10T10:00:00Z'),
+    [
+      { id: 'n1', intent: 'sweep', title: 'Sweep 1', fromAddr: 'n1@example.org' },
+      { id: 'n2', intent: 'sweep', title: 'Sweep 2', fromAddr: 'n2@example.org' },
+      { id: 'n3', intent: 'sweep', title: 'Sweep 3', fromAddr: 'n3@example.org' },
+      { id: 'n4', intent: 'sweep', title: 'Sweep 4', fromAddr: 'n4@example.org' },
+      { id: 'n5', intent: 'sweep', title: 'Sweep 5', fromAddr: 'n5@example.org' },
+    ],
+    '2026-12-10T10:00:00Z',
+  );
+  // Unverified cull grants no DECK_CULL_CLARITY and no boss progress
+  state = applyTriageAction(state, 'n1', 'unsubscribe', { nowIso: '2026-12-10T10:00:01Z', verifiedCull: false }).state;
+  assert.equal(state.cullsCount, 0);
+  assert.equal(state.bossProgress, 0);
+  assert.equal(state.clarityXp, 15);
 
-  assert.equal(state.cleanChain, 1);
-  assert.equal(state.accuracyShield, 1);
+  state = applyTriageAction(state, 'n2', 'unsubscribe', { nowIso: '2026-12-10T10:00:02Z', verifiedCull: true }).state;
+  state = applyTriageAction(state, 'n3', 'unsubscribe', { nowIso: '2026-12-10T10:00:03Z', verifiedCull: true }).state;
+  state = applyTriageAction(state, 'n4', 'unsubscribe', { nowIso: '2026-12-10T10:00:04Z', verifiedCull: true }).state;
+  assert.equal(state.cullsCount, 3);
+  assert.ok(state.charms.includes('sweep_lantern'));
+  assert.equal(state.bossProgress, 3);
 
+  // Even after completing Wave 5, waveIndex advances past end without re-paying Wave 5 infinitely
+  let late = { ...state, bossWaveIndex: STORM_BOSS_WAVES.length - 1, bossProgress: 4 };
+  late = dealIntentHand(late, [{ id: 'w5', intent: 'vip', title: 'Final', fromAddr: 'vip@example.com' }], '2026-12-10T10:01:00Z');
+  const clearedWave5 = applyTriageAction(late, 'w5', 'reply', { nowIso: '2026-12-10T10:01:01Z' });
+  assert.equal(clearedWave5.bossDefeated, STORM_BOSS_WAVES[4]!.name);
+  assert.equal(clearedWave5.state.bossWaveIndex, STORM_BOSS_WAVES.length);
+  const afterAllWaves = dealIntentHand(
+    clearedWave5.state,
+    [{ id: 'extra', intent: 'draft', title: 'After', fromAddr: 'a@example.com' }],
+    '2026-12-10T10:02:00Z',
+  );
+  const extraOut = applyTriageAction(afterAllWaves, 'extra', 'archive', { nowIso: '2026-12-10T10:02:01Z' });
+  assert.equal(extraOut.bossDefeated, null);
+  assert.equal(extraOut.clarityDelta, 15);
+});
+
+test('10-second Undo Recall reverts staged rewards and Accuracy Shield absorbs cleanChain reset once', () => {
+  let state = dealIntentHand(
+    createInitialSpireState('2026-12-10T10:00:00Z'),
+    [
+      { id: 'm1', intent: 'draft', title: 'Reply 1', fromAddr: 'c@example.com', minutesSaved: 4 },
+      { id: 'm2', intent: 'draft', title: 'Reply 2', fromAddr: 'd@example.com', minutesSaved: 4 },
+    ],
+    '2026-12-10T10:00:00Z',
+  );
+  const out = applyTriageAction(state, 'm1', 'reply', { nowIso: '2026-12-10T10:00:05Z' });
   state = startRecallWindow(
-    state,
-    { id: 't-1', kind: 'reply', summary: 'Send proposal with Q4 deck' },
+    out.state,
+    {
+      id: 't-1',
+      kind: 'reply',
+      summary: 'Send Reply 1',
+      reversal: {
+        clarityDelta: out.clarityDelta,
+        clearedDelta: 1,
+        repliedDelta: 1,
+        scheduledDelta: 0,
+        scrollsDelta: 0,
+        cullsDelta: 0,
+        minutesDelta: 4,
+      },
+    },
     1_000_000,
     '2026-12-10T10:00:10Z',
   );
-  const undo = recallPendingAction(state, 't-1', 1_005_000, '2026-12-10T10:00:15Z');
-  assert.equal(undo.recalled, true);
-  assert.equal(undo.shieldUsed, true);
-  assert.equal(undo.state.accuracyShield, 0);
-  assert.equal(undo.state.cleanChain, 1);
+
+  // First recall consumes Accuracy Shield, preserves cleanChain, and reverts staged rewards
+  const undo1 = recallPendingAction(state, 't-1', 1_005_000, '2026-12-10T10:00:15Z');
+  assert.equal(undo1.recalled, true);
+  assert.equal(undo1.shieldUsed, true);
+  assert.equal(undo1.state.accuracyShield, 0);
+  assert.equal(undo1.state.cleanChain, 1);
+  assert.equal(undo1.state.clarityXp, 0);
+  assert.equal(undo1.state.clearedCount, 0);
+  assert.equal(undo1.state.repliedCount, 0);
+  assert.equal(undo1.state.minutesReclaimed, 0);
+
+  // Second recall with 0 shields resets cleanChain to 0
+  const s2 = startRecallWindow(
+    applyTriageAction(undo1.state, 'm2', 'reply', { nowIso: '2026-12-10T10:00:20Z' }).state,
+    { id: 't-2', kind: 'reply', summary: 'Send Reply 2' },
+    1_020_000,
+    '2026-12-10T10:00:21Z',
+  );
+  const undo2 = recallPendingAction(s2, 't-2', 1_022_000, '2026-12-10T10:00:22Z');
+  assert.equal(undo2.recalled, true);
+  assert.equal(undo2.shieldUsed, false);
+  assert.equal(undo2.state.cleanChain, 0);
 
   // Elapsed window cannot be recalled after 10s
-  let s2 = startRecallWindow(
-    undo.state,
-    { id: 't-2', kind: 'calendar', summary: 'Confirm Friday 2pm' },
+  const s3 = startRecallWindow(
+    undo2.state,
+    { id: 't-3', kind: 'calendar', summary: 'Confirm Friday 2pm' },
     2_000_000,
     '2026-12-10T10:01:00Z',
   );
-  const lateUndo = recallPendingAction(s2, 't-2', 2_010_500, '2026-12-10T10:01:11Z');
-  assert.equal(lateUndo.recalled, false);
-  s2 = flushElapsedRecalls(s2, 2_010_500, '2026-12-10T10:01:11Z');
-  assert.equal(s2.recalls[1]?.status, 'released');
+  assert.equal(recallPendingAction(s3, 't-3', 2_010_500, '2026-12-10T10:01:11Z').recalled, false);
+  assert.equal(flushElapsedRecalls(s3, 2_010_500, '2026-12-10T10:01:11Z').recalls[2]?.status, 'released');
 });
 
-test('spire.json schema v1 round-trips cleanly and rejects invalid versions', () => {
+test('spire.json schema v1 validates strictly and rejects malformed numbers or arrays', () => {
   const s = createInitialSpireState('2026-12-10T12:00:00Z', 'relaxed_flow');
   const raw = serializeSpireState(s);
-  const parsed = parseSpireState(raw);
-  assert.deepEqual(parsed, s);
+  assert.deepEqual(parseSpireState(raw), s);
   assert.throws(() => parseSpireState('{"schemaVersion":99,"clarityXp":0,"mode":"relaxed_flow"}'));
+  assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","bossWaveIndex":99}'));
+  assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","recalls":[null]}'));
+  assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","charms":["fake"]}'));
 });
