@@ -329,7 +329,8 @@ export function applyTriageAction(
     grantCharm('vip_beacon');
   }
   if (action === 'schedule' || fullHouseQualified) grantCharm('chrono_glass');
-  if (action === 'attach_scroll' || action === 'full_house') grantCharm('scroll_binder');
+  const attachesScroll = action === 'attach_scroll' || fullHouseQualified || (action === 'full_house' && card.intent === 'scroll');
+  if (attachesScroll) grantCharm('scroll_binder');
   if (fullHouseQualified) grantCharm('radiant_spire');
 
   const cleanChain = state.cleanChain + 1;
@@ -371,7 +372,7 @@ export function applyTriageAction(
     clearedCount: state.clearedCount + 1,
     repliedCount: state.repliedCount + (action === 'reply' || action === 'full_house' ? 1 : 0),
     scheduledCount: state.scheduledCount + (action === 'schedule' || fullHouseQualified ? 1 : 0),
-    scrollsAttached: state.scrollsAttached + (action === 'attach_scroll' || action === 'full_house' ? 1 : 0),
+    scrollsAttached: state.scrollsAttached + (attachesScroll ? 1 : 0),
     minutesReclaimed: state.minutesReclaimed + (card.minutesSaved ?? 3),
     hand: nextHand,
     updatedAt: options.nowIso,
@@ -555,6 +556,22 @@ export function parseSpireState(raw: string): SpireState {
     ) {
       throw new Error('Malformed recall entry in spire.json');
     }
+    let reversal: RecallDelta | undefined;
+    if (r['reversal'] !== undefined) {
+      if (!r['reversal'] || typeof r['reversal'] !== 'object' || Array.isArray(r['reversal'])) {
+        throw new Error('Malformed reversal entry in spire.json');
+      }
+      const rev = r['reversal'] as Record<string, unknown>;
+      reversal = {
+        clarityDelta: readNonNegInt(rev['clarityDelta'], 0),
+        clearedDelta: readNonNegInt(rev['clearedDelta'], 0),
+        repliedDelta: readNonNegInt(rev['repliedDelta'], 0),
+        scheduledDelta: readNonNegInt(rev['scheduledDelta'], 0),
+        scrollsDelta: readNonNegInt(rev['scrollsDelta'], 0),
+        cullsDelta: readNonNegInt(rev['cullsDelta'], 0),
+        minutesDelta: readNonNegInt(rev['minutesDelta'], 0),
+      };
+    }
     const ticket: RecallTicket = {
       id: r['id'],
       kind: r['kind'] as RecallTicket['kind'],
@@ -562,6 +579,7 @@ export function parseSpireState(raw: string): SpireState {
       createdAtMs: r['createdAtMs'],
       releaseAtMs: r['releaseAtMs'],
       status: r['status'] as RecallTicket['status'],
+      ...(reversal ? { reversal } : {}),
     };
     return ticket;
   });

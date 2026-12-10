@@ -76,6 +76,16 @@ test('full_house requires a clean 5-card hand and awards multiple unlocked charm
   assert.equal(downgraded.comboMultiplier, 1.5);
   assert.deepEqual(downgraded.unlockedCharms, ['scroll_binder']);
 
+  // Single non-scroll card downgraded from full_house must NOT grant scroll_binder or scrollsAttached
+  const oneDraft = dealIntentHand(
+    createInitialSpireState('2026-12-10T10:00:00Z'),
+    [{ id: 'draft-only', intent: 'draft', title: 'Text Only', fromAddr: 'a@example.com' }],
+    '2026-12-10T10:00:00Z',
+  );
+  const nonScrollDowngraded = applyTriageAction(oneDraft, 'draft-only', 'full_house', { nowIso: '2026-12-10T10:00:01Z' });
+  assert.deepEqual(nonScrollDowngraded.unlockedCharms, []);
+  assert.equal(nonScrollDowngraded.state.scrollsAttached, 0);
+
   // Clean 5-card hand finishing on card 5 earns Radiant Full House 3.0x + radiant_spire charm
   let s = dealIntentHand(
     createInitialSpireState('2026-12-10T10:00:00Z', 'sprint_5min'),
@@ -205,10 +215,20 @@ test('10-second Undo Recall reverts staged rewards and Accuracy Shield absorbs c
   assert.equal(flushElapsedRecalls(s3, 2_010_500, '2026-12-10T10:01:11Z').recalls[2]?.status, 'released');
 });
 
-test('spire.json schema v1 validates strictly and rejects malformed numbers or arrays', () => {
-  const s = createInitialSpireState('2026-12-10T12:00:00Z', 'relaxed_flow');
-  const raw = serializeSpireState(s);
-  assert.deepEqual(parseSpireState(raw), s);
+test('spire.json schema v1 validates strictly and round-trips pending recall reversal', () => {
+  const withRecall = startRecallWindow(
+    createInitialSpireState('2026-12-10T12:00:00Z', 'relaxed_flow'),
+    {
+      id: 'rt-1',
+      kind: 'reply',
+      summary: 'Pending recall delta',
+      reversal: { clarityDelta: 45, clearedDelta: 1, repliedDelta: 1, scheduledDelta: 0, scrollsDelta: 0, cullsDelta: 0, minutesDelta: 3 },
+    },
+    5_000,
+    '2026-12-10T12:00:05Z',
+  );
+  const raw = serializeSpireState(withRecall);
+  assert.deepEqual(parseSpireState(raw), withRecall);
   assert.throws(() => parseSpireState('{"schemaVersion":99,"clarityXp":0,"mode":"relaxed_flow"}'));
   assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","bossWaveIndex":99}'));
   assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","recalls":[null]}'));
