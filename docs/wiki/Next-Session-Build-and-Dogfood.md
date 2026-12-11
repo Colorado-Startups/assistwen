@@ -1,13 +1,23 @@
 # Next-Session Build & Colorado Startups Dogfood Blueprint
 
-> **Current Status (2026-12-10):** Foundation milestones `M1` to `M9` and the full rename from `Mailadriel` to **`Assistwen`** (`uh-SIST-wen`, `v1.1.0`) are complete and live. Coding for the full playable gaming application is paused here so the next session can execute [`#31`](https://github.com/Colorado-Startups/assistwen/issues/31) (`G1`), [`#32`](https://github.com/Colorado-Startups/assistwen/issues/32) (`G2`), and [`#33`](https://github.com/Colorado-Startups/assistwen/issues/33) (`G3`) straight from this specification.
+> **Current Status (2026-12-10):** Foundation milestones `M1` to `M9` and the **`Assistwen`** (`uh-SIST-wen`, `v1.1.0`) rename are complete and live. Coding for the full playable gaming application is paused cleanly; pick up in strict priority order on [Board #14](https://github.com/orgs/Colorado-Startups/projects/14).
+
+## Start Next Session Here (Ordered Backlog)
+
+| Order | Issue | Step | Board Status |
+|---|---|---|---|
+| `1/4` | [`#31`](https://github.com/Colorado-Startups/assistwen/issues/31) | **G1**: Full Playable Mirror Spire v2 Gaming App, Rapid Reply, Chrono Calendar & Contacts Hub | `Next` (#1) |
+| `2/4` | [`#32`](https://github.com/Colorado-Startups/assistwen/issues/32) | **G2**: Live Google/M365/Apple Sync Loops & `$0` Cloudflare Edge `AssistwenSpire` DO | `Next` (#2) |
+| `3/4` | [`#33`](https://github.com/Colorado-Startups/assistwen/issues/33) | **G3**: Colorado Startups Pretend-Customer Dogfood Deployment & Playtest | `Next` (#3) |
+| `4/4` | [`#35`](https://github.com/Colorado-Startups/assistwen/issues/35) | **Q1**: Repo Quality Read Token, Claudius Deny Settings, Code Map & Complexity Split | `Next` (#4) |
 
 ```mermaid
 flowchart LR
-  DONE["Shipped Baseline (v1.1.0)<br/>M1-M9 Engine · Worker · HUD · 8-Client CLI"] --> G1["G1 (#31): Full Mirror Spire v2<br/>Rapid Reply · Chrono Calendar · Contacts Hub"]
-  G1 --> G2["G2 (#32): Live Sync Loops<br/>Google · M365 · Apple <-> $0 Edge DO"]
-  G2 --> G3["G3 (#33): Colorado Startups<br/>Pretend-Customer Dogfood Run"]
-  G3 --> STORE["assistwen-pro (#22 to #24)<br/>Tauri 2 Store App & Store Launch"]
+  DONE["Shipped Baseline (v1.1.0)<br/>M1-M9 Engine · Worker · HUD · 8-Client CLI"] --> G1["1/4 G1 (#31): Full Mirror Spire v2<br/>Rapid Reply · Chrono Calendar · Contacts Hub"]
+  G1 --> G2["2/4 G2 (#32): Live Sync Loops<br/>Google · M365 · Apple <-> $0 Edge DO"]
+  G2 --> G3["3/4 G3 (#33): Colorado Startups<br/>Pretend-Customer Dogfood Run"]
+  G3 --> Q1["4/4 Q1 (#35): Repo Quality & Code Hygiene"]
+  G3 -. "Pairs With" .-> STORE["assistwen-pro (#22 to #24)<br/>Tauri 2 Store App & Store Launch"]
 ```
 
 ## Shipped Baseline vs Next-Session Expansion

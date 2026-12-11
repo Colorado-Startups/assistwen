@@ -1,5 +1,12 @@
 # Support
 
+```mermaid
+flowchart LR
+  Q["Question or Idea"] --> DISC["GitHub Discussions"]
+  B["Reproducible Bug"] --> ISS["Issues (Zero Real Emails/Tokens)"]
+  S["Security Leak"] --> ADV["Private GitHub Security Advisory"]
+```
+
 | Channel | Use it for | Link |
 |---|---|---|
 | **Discussions Q&A** | Setup help, workspace auth, AI client pairing | [Q&A Discussions](https://github.com/Colorado-Startups/assistwen/discussions/categories/q-a) |
