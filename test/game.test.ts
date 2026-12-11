@@ -14,7 +14,7 @@ import {
   recallPendingAction,
   serializeSpireState,
   startRecallWindow,
-} from '../src/game/mailadriel-model.ts';
+} from '../src/game/assistwen-model.ts';
 
 test('rank progression starts with 20% endowed Dawnlight progress and promotes cleanly', () => {
   assert.equal(LIGHT_RANKS.length, 6);

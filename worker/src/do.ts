@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// MailadrielSpire SQLite Durable Object with FTS5, OAuth 2.1 tokens, and WebSocket Hibernation API ($0 no-card tier).
+// AssistwenSpire SQLite Durable Object with FTS5, OAuth 2.1 tokens, and WebSocket Hibernation API ($0 no-card tier).
 
 import { durableSql, type DurableStorage, type Sql } from '../../src/store/sql.ts';
 import { migrateSql } from '../../src/store/schema-statements.ts';
@@ -47,7 +47,7 @@ function normalizeUtcIso(raw: string): string {
   return d.toISOString();
 }
 
-export class MailadrielSpire {
+export class AssistwenSpire {
   readonly sql: Sql;
   private readonly ctx: DurableContextLike;
   private readonly wsFactory?: WebSocketPairFactory;
@@ -266,7 +266,7 @@ export class MailadrielSpire {
     }
 
     if (u.pathname === '/health') {
-      return json({ ok: true, durableObject: 'MailadrielSpire', edge: 'cloudflare-free-workers' });
+      return json({ ok: true, durableObject: 'AssistwenSpire', edge: 'cloudflare-free-workers' });
     }
 
     if (u.pathname === '/mcp') {
@@ -308,7 +308,7 @@ export class MailadrielSpire {
         clientId: registered.clientId,
         redirectUri,
         codeChallenge,
-        scope: scope ?? 'mailadriel:read mailadriel:propose',
+        scope: scope ?? 'assistwen:read assistwen:propose',
         expiresAtMs: Date.now() + 300_000,
       });
       const redirect = new URL(redirectUri);

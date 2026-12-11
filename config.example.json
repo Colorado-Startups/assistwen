@@ -16,7 +16,7 @@
       "id": "primary",
       "login": "login@example.com",
       "host": "imap.mail.me.com",
-      "keychainService": "mailadriel-primary",
+      "keychainService": "assistwen-primary",
       "mailboxes": [
         "INBOX",
         "Sent Messages",
@@ -27,7 +27,7 @@
       "id": "legacy",
       "login": "legacy@example.com",
       "host": "imap.gmail.com",
-      "keychainService": "mailadriel-legacy",
+      "keychainService": "assistwen-legacy",
       "mailboxes": [
         "INBOX",
         "[Gmail]/Sent Mail",
@@ -38,7 +38,7 @@
   "neverUnsubscribe": [],
   "spamFlagged": [],
   "coaches": {
-    "email_responder": "~/.mailadriel/coaches/email-responder.md",
-    "legal_strategist": "~/.mailadriel/coaches/legal-strategist.md"
+    "email_responder": "~/.assistwen/coaches/email-responder.md",
+    "legal_strategist": "~/.assistwen/coaches/legal-strategist.md"
   }
 }

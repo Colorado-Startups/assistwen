@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-  subgraph OSS["Colorado-Startups/mailadriel (Apache-2.0)"]
+  subgraph OSS["Colorado-Startups/assistwen (Apache-2.0)"]
     S["src/store/ (Portable Sql + FTS5)"]
     P["src/providers/ (Google · M365 · Apple)"]
     C["src/calendar/ & src/attachments/"]
@@ -10,7 +10,7 @@ flowchart LR
     W["worker/ ($0 DO + /mcp)"]
     H["game/public/ (Sunlit HUD <15 KB)"]
   end
-  subgraph PRO["Colorado-Startups/mailadriel-pro (Store App)"]
+  subgraph PRO["Colorado-Startups/assistwen-pro (Store App)"]
     T["Tauri 2 Mac + Windows App"]
     Q["5-Quest Setup + Wax Seal Window"]
   end

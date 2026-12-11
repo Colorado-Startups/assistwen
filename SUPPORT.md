@@ -2,9 +2,9 @@
 
 | Channel | Use it for | Link |
 |---|---|---|
-| **Discussions Q&A** | Setup help, workspace auth, AI client pairing | [Q&A Discussions](https://github.com/Colorado-Startups/mailadriel/discussions/categories/q-a) |
-| **Discussions Ideas** | Mirror Spire mechanics, coach moves, new connectors | [Ideas Discussions](https://github.com/Colorado-Startups/mailadriel/discussions/categories/ideas) |
-| **Issue Tracker** | Reproducible bugs and quick fixes | [New Issue](https://github.com/Colorado-Startups/mailadriel/issues/new/choose) |
+| **Discussions Q&A** | Setup help, workspace auth, AI client pairing | [Q&A Discussions](https://github.com/Colorado-Startups/assistwen/discussions/categories/q-a) |
+| **Discussions Ideas** | Executive assistant mechanics, coach moves, new connectors | [Ideas Discussions](https://github.com/Colorado-Startups/assistwen/discussions/categories/ideas) |
+| **Issue Tracker** | Reproducible bugs and quick fixes | [New Issue](https://github.com/Colorado-Startups/assistwen/issues/new/choose) |
 | **Private Security** | Vulnerabilities or secret leaks (never file publicly) | [`SECURITY.md`](SECURITY.md) |
 
 ## Self-checks before opening an issue

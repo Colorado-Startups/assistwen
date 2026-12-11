@@ -1,6 +1,6 @@
 # Email Responder Coach
 
-> Client-agnostic email communication coach shipped as a default prompt with open-source `mailadriel`. Users may override it in `~/.mailadriel/config.json`.
+> Client-agnostic email communication coach shipped as a default prompt with open-source `assistwen`. Users may override it in `~/.assistwen/config.json`.
 
 ## Purpose
 

@@ -1,11 +1,11 @@
-# Mailadriel Wiki (`Colorado-Startups/mailadriel`)
+# Assistwen Wiki (`Colorado-Startups/assistwen`)
 
-Visual guide to **Mailadriel** (`may-LAD-ree-ul`), the open-source gamified Inbox Zero, Calendar Harmony, and Sealed Scroll engine for Google Workspace, Microsoft 365, and Apple iCloud on `$0` Cloudflare Edge.
+Visual guide to **Assistwen** (`uh-SIST-wen`), the open-source gamified Executive Assistant for Inbox Zero, Chrono Calendar scheduling, contacts, and Sealed Scroll triage across Google Workspace, Microsoft 365, and Apple iCloud on `$0` Cloudflare Edge.
 
 ```mermaid
 flowchart LR
   AI["8 Allowed AI Desktop Apps"] -->|"/mcp (OAuth 2.1)"| CF["Buyer's $0 Cloudflare Worker + SQLite DO"]
-  CF <-->|"/link HMAC WS"| APP["Mailadriel Engine / Store App"]
+  CF <-->|"/link HMAC WS"| APP["Assistwen Engine / Store App"]
   APP -->|"Wax Seal + 10s Recall"| WS["Google · Microsoft 365 · Apple iCloud"]
 ```
 

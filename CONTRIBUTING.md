@@ -1,6 +1,6 @@
-# Contributing to Mailadriel
+# Contributing to Assistwen
 
-Thank you for contributing to `Colorado-Startups/mailadriel`. Every pull request follows the path below under our [Code of Conduct](CODE_OF_CONDUCT.md) and Apache-2.0 license.
+Thank you for contributing to `Colorado-Startups/assistwen`. Every pull request follows the path below under our [Code of Conduct](CODE_OF_CONDUCT.md) and Apache-2.0 license.
 
 ```mermaid
 flowchart LR

@@ -20,7 +20,7 @@ const json = (v: unknown) => ({ content: [{ type: 'text' as const, text: JSON.st
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
 
 export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfig()): McpServer {
-  const server = new McpServer({ name: 'mailadriel', version: '0.2.0' });
+  const server = new McpServer({ name: 'assistwen', version: '1.1.0' });
 
   server.registerTool('search', {
     title: 'Search all mail',
@@ -77,7 +77,7 @@ export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfi
   server.registerTool('get_coach', {
     title: 'Load a coach framework',
     description:
-      'Returns the Email Responder or Legal Strategist coach prompt configured in ~/.mailadriel/config.json ' +
+      'Returns the Email Responder or Legal Strategist coach prompt configured in ~/.assistwen/config.json ' +
       'or shipped under coaches/.',
     inputSchema: { coach: z.enum(['email_responder', 'legal_strategist']) },
   }, async ({ coach }) => {

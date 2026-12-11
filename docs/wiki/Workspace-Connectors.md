@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-  D["Mailadriel Engine / App"] -->|PKCE S256| G["Google Workspace<br/>Gmail REST · Calendar v3 · Drive"]
+  D["Assistwen Engine / App"] -->|PKCE S256| G["Google Workspace<br/>Gmail REST · Calendar v3 · Drive"]
   D -->|PKCE S256| M["Microsoft 365<br/>Graph /delta · Cal · OneDrive"]
   D -->|App Password| A["Apple iCloud / Business<br/>IMAP · CalDAV · NSSharing/.eml"]
 ```

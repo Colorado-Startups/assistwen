@@ -1,7 +1,7 @@
 import type { Headers, UnsubTier } from './types.ts';
 import { domainOf, orgDomain, earliestAuthResults, authPasses } from './headers.ts';
 
-/** Configure exclusions in ~/.mailadriel/config.json rather than hardcoding addresses in source. */
+/** Configure exclusions in ~/.assistwen/config.json rather than hardcoding addresses in source. */
 const DEFAULT_NEVER_UNSUBSCRIBE: readonly string[] = [];
 const DEFAULT_SPAM_FLAGGED: readonly string[] = [];
 

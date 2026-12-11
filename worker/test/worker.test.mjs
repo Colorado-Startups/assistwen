@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import worker, { MailadrielSpire } from '../src/index.ts';
+import worker, { AssistwenSpire } from '../src/index.ts';
 import { signLinkPayload } from '../src/auth.ts';
 import { computePkceChallenge } from '../../src/providers/pkce.ts';
 
@@ -53,13 +53,13 @@ function makeEnv(doInstance) {
   };
 }
 
-test('MailadrielSpire rejects WebSocket hijack on /health, enforces signed GET /link WS, and preserves header-only re-sync', async () => {
+test('AssistwenSpire rejects WebSocket hijack on /health, enforces signed GET /link WS, and preserves header-only re-sync', async () => {
   const ctx = createMemoryDurableContext();
   const wsFactory = {
     create: () => [{}, {}],
     createUpgradeResponse: (client) => ({ status: 101, webSocket: client }),
   };
-  const spire = new MailadrielSpire(ctx, {}, wsFactory);
+  const spire = new AssistwenSpire(ctx, {}, wsFactory);
   const env = makeEnv(spire);
 
   // /health refuses WebSocket upgrades
@@ -83,7 +83,7 @@ test('MailadrielSpire rejects WebSocket hijack on /health, enforces signed GET /
   const signedWs = await worker.fetch(
     new Request('https://spire.example.com/link', {
       method: 'GET',
-      headers: { upgrade: 'websocket', 'x-mailadriel-ts': ts, 'x-mailadriel-sig': wsSig },
+      headers: { upgrade: 'websocket', 'x-assistwen-ts': ts, 'x-assistwen-sig': wsSig },
     }),
     env,
   );
@@ -133,7 +133,7 @@ test('MailadrielSpire rejects WebSocket hijack on /health, enforces signed GET /
   await worker.fetch(
     new Request('https://spire.example.com/link/sync', {
       method: 'POST',
-      headers: { 'x-mailadriel-ts': ts, 'x-mailadriel-sig': sigFull },
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': sigFull },
       body: fullSync,
     }),
     env,
@@ -158,7 +158,7 @@ test('MailadrielSpire rejects WebSocket hijack on /health, enforces signed GET /
   await worker.fetch(
     new Request('https://spire.example.com/link/sync', {
       method: 'POST',
-      headers: { 'x-mailadriel-ts': ts, 'x-mailadriel-sig': sigHeader },
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': sigHeader },
       body: headerOnlySync,
     }),
     env,
@@ -174,7 +174,7 @@ test('MailadrielSpire rejects WebSocket hijack on /health, enforces signed GET /
 
 test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools work, and /link/decide validates states', async () => {
   const ctx = createMemoryDurableContext();
-  const spire = new MailadrielSpire(ctx);
+  const spire = new AssistwenSpire(ctx);
   const env = makeEnv(spire);
 
   // Seed sample message, calendar event at -07:00, and scroll via signed /link/sync
@@ -219,7 +219,7 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   await worker.fetch(
     new Request('https://spire.example.com/link/sync', {
       method: 'POST',
-      headers: { 'x-mailadriel-ts': ts, 'x-mailadriel-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, seedBody) },
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, seedBody) },
       body: seedBody,
     }),
     env,
@@ -339,7 +339,7 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   const badDecide = await worker.fetch(
     new Request('https://spire.example.com/link/decide', {
       method: 'POST',
-      headers: { 'x-mailadriel-ts': ts, 'x-mailadriel-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, badStateBody) },
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, badStateBody) },
       body: badStateBody,
     }),
     env,
@@ -350,7 +350,7 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   const goodDecide = await worker.fetch(
     new Request('https://spire.example.com/link/decide', {
       method: 'POST',
-      headers: { 'x-mailadriel-ts': ts, 'x-mailadriel-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, sealBody) },
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, sealBody) },
       body: sealBody,
     }),
     env,

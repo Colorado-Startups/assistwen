@@ -1,9 +1,9 @@
 ---
-name: mailadriel-triage
+name: assistwen-triage
 description: Work the 5-card Mirror Spire Intent Hand for fast Inbox Zero, important replies, and Wax Seal Digest proposals without autonomous send or delete.
 ---
 
-# Mailadriel Inbox Zero Triage
+# Assistwen Inbox Zero & Executive Triage
 
 ```mermaid
 flowchart LR

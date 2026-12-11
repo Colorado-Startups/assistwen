@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: An idea
-    url: https://github.com/Colorado-Startups/mailadriel/discussions/categories/ideas
+    url: https://github.com/Colorado-Startups/assistwen/discussions/categories/ideas
     about: Start in Discussions; an accepted idea becomes an issue.
   - name: Security vulnerability
-    url: https://github.com/Colorado-Startups/mailadriel/security/advisories/new
+    url: https://github.com/Colorado-Startups/assistwen/security/advisories/new
     about: Report it privately. Do not open a public issue.

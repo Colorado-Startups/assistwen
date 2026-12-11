@@ -1,4 +1,4 @@
-# Threat Model (`Mailadriel`)
+# Threat Model (`Assistwen`)
 
 ```mermaid
 flowchart LR

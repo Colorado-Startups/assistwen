@@ -1,9 +1,9 @@
 ---
-name: mailadriel-calendar
+name: assistwen-calendar
 description: Schedule open Chrono Calendar slots under the 70% daily load cap and attach ranked Drive Scrolls safely with external-domain leak warnings.
 ---
 
-# Mailadriel Chrono Calendar and Drive Scrolls
+# Assistwen Chrono Calendar and Drive Scrolls
 
 ```mermaid
 flowchart LR

@@ -1,6 +1,6 @@
 # Code of Conduct
 
-Mailadriel adopts the [Contributor Covenant 3.0](https://www.contributor-covenant.org/version/3/0/code_of_conduct/) as its community standard.
+Assistwen adopts the [Contributor Covenant 3.0](https://www.contributor-covenant.org/version/3/0/code_of_conduct/) as its community standard.
 
 ```mermaid
 flowchart LR
