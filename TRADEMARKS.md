@@ -1,5 +1,11 @@
 # Trademarks and Marks
 
+```mermaid
+flowchart LR
+  CODE["Apache-2.0 Code & Skills"] --> FORK["Custom Build / Fork"]
+  BRAND["Colorado Startups & Assistwen Marks<br/>TRADEMARKS Rules · Zero Unofficial Store Cert"] -. "Separate From Code" .-> FORK
+```
+
 Code and skills in this repository are licensed under the [Apache License 2.0](LICENSE).
 
 **No trademark grant.** Under Section 6 of Apache-2.0, the names **Colorado Startups**, **Assistwen**, **Assistwen App**, and official **Colorado Startups** / **Assistwen** artwork are trademarks and marks of Colorado Startups, subject to the [Colorado-Startups/brand TRADEMARKS rules](https://github.com/Colorado-Startups/brand/blob/main/TRADEMARKS.md).

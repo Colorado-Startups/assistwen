@@ -1,5 +1,12 @@
 # Security
 
+```mermaid
+flowchart LR
+  KEY["OS Keychain<br/>(Read-Only Lookup)"] --> ENG["Assistwen Engine<br/>Plain-Text Index · Zero Delete"]
+  ENG --> SEAL["Wax Seal Click + 10s Recall"]
+  SEAL --> MAIL["Apple Mail Drafts / Provider REST"]
+```
+
 ## Reporting a Vulnerability
 
 Open a GitHub Security Advisory on `Colorado-Startups/assistwen` for any security issue in the codebase. Do not post secrets or exploit details in public issues.
