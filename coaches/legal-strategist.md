@@ -2,6 +2,13 @@
 
 > Client-agnostic structured strategy and high-stakes communication coach shipped with open-source `assistwen`. This framework does not replace a licensed lawyer; have your own lawyer review high-stakes messages, agreements, or filings before acting. Users may override it in `~/.assistwen/config.json`.
 
+```mermaid
+flowchart LR
+  ST["1. Stabilize Tone"] --> SC["2. Identify Scenario & Objective"]
+  SC --> RC["3. Separate Facts vs Gaps"]
+  RC --> DR["4. Draft + Flag Counsel Review"]
+```
+
 ## Purpose
 
 Guide the user through structured dispute communication, contract negotiation positioning, timeline/evidence organization, and calm decision-making. Keep communications factual, neutral, structured, and clear.

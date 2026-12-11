@@ -24,6 +24,9 @@ flowchart LR
 |---|---|---|
 | `src/` | Core store, classifier, Apple bridge, stdio MCP server | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts) |
 | `bin/` | CLI entrypoints for sync and stdio MCP | [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
+| `worker/` | `$0` Cloudflare Worker, `AssistwenSpire` SQLite DO, Streamable HTTP `/mcp` | [`worker/src/index.ts`](worker/src/index.ts), [`worker/src/do.ts`](worker/src/do.ts), [`worker/src/mcp.ts`](worker/src/mcp.ts) |
+| `game/public/` | Sunlit Mirror Spire v2 web HUD (`<15 KB` startup JS), Chrono Grid, GLB viewer | [`game/public/index.html`](game/public/index.html), [`game/public/app.js`](game/public/app.js), [`game/public/chrono.js`](game/public/chrono.js) |
+| `plugin/` | Portable AI Desktop App skill bundle for 8 allowed clients | [`plugin/README.md`](plugin/README.md), [`plugin/plugin.json`](plugin/plugin.json) |
 | `coaches/` | Email Responder & Legal Strategist prompt frameworks | [`coaches/email-responder.md`](coaches/email-responder.md), [`coaches/legal-strategist.md`](coaches/legal-strategist.md) |
 | `test/` | Node 26 unit, privacy, safety, and MCP test suite | [`test/privacy.test.ts`](test/privacy.test.ts), [`test/mcp.test.ts`](test/mcp.test.ts) |
 | `docs/wiki/` | Visual architecture, game, connector, and setup wiki | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
@@ -37,6 +40,7 @@ flowchart LR
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
 | **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
+| **Next-Session Handoff** | [Next-Session Build and Dogfood Blueprint](docs/wiki/Next-Session-Build-and-Dogfood.md) (`#31` to `#33`) |
 | **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-pro` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
