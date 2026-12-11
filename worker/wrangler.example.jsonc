@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "mailadriel-spire",
+  "name": "assistwen-spire",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
@@ -16,14 +16,14 @@
     "bindings": [
       {
         "name": "SPIRE",
-        "class_name": "MailadrielSpire"
+        "class_name": "AssistwenSpire"
       }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["MailadrielSpire"]
+      "new_sqlite_classes": ["AssistwenSpire"]
     }
   ]
 }

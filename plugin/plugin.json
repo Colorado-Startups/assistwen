@@ -1,7 +1,7 @@
 {
-  "name": "mailadriel",
-  "version": "1.0.0",
-  "description": "Sunlit Mirror Spire v2 Inbox Zero, Chrono Calendar, and Drive Scroll MCP toolkit.",
+  "name": "assistwen",
+  "version": "1.1.0",
+  "description": "Sunlit Mirror Spire v2 Executive Assistant for Inbox Zero, Chrono Calendar, contacts, and Drive Scroll MCP workflows.",
   "license": "Apache-2.0",
   "mcp": {
     "endpoint": "/mcp",
@@ -9,7 +9,7 @@
     "readOnlyPlusPropose": true
   },
   "skills": [
-    "skills/mailadriel-triage/SKILL.md",
-    "skills/mailadriel-calendar/SKILL.md"
+    "skills/assistwen-triage/SKILL.md",
+    "skills/assistwen-calendar/SKILL.md"
   ]
 }

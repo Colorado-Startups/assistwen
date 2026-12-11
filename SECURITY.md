@@ -2,9 +2,9 @@
 
 ## Reporting a Vulnerability
 
-Open a GitHub Security Advisory on `Colorado-Startups/mailadriel` for any security issue in the codebase. Do not post secrets or exploit details in public issues.
+Open a GitHub Security Advisory on `Colorado-Startups/assistwen` for any security issue in the codebase. Do not post secrets or exploit details in public issues.
 
-## What Mailadriel Protects
+## What Assistwen Protects
 
 | Control | Implementation |
 |---|---|

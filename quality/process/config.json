@@ -1,12 +1,12 @@
 {
- "comment": "Mailadriel's Process page config and the repo's maps file (Bastion actions/pages/action.yml; maps: pages/maps/README.md), engine v7.2.0. Triage keeps its card step: a feature is a card on the Mailadriel board, project 14.",
+ "comment": "Assistwen's Process page config and the repo's maps file (Bastion actions/pages/action.yml; maps: pages/maps/README.md), engine v7.2.0. Triage keeps its card step: a feature is a card on the Assistwen board, project 14.",
  "repos": [
-  "mailadriel"
+  "assistwen"
  ],
  "docs": {
   "maps": "quality/process/config.json"
  },
- "repo_url": "https://github.com/Colorado-Startups/mailadriel/blob/main",
+ "repo_url": "https://github.com/Colorado-Startups/assistwen/blob/main",
  "maps": [
   {
    "use": "delivery"
@@ -41,7 +41,7 @@
   "ci",
   "testing"
  ],
- "heading": "mailadriel",
+ "heading": "assistwen",
  "collector": "Bastion actions/pages",
  "nav": [
   {

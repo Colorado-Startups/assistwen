@@ -63,7 +63,7 @@ export function registerDcrClient(payload: unknown): RegisteredClient {
   });
   const clientName = typeof obj['client_name'] === 'string' && obj['client_name'].trim()
     ? obj['client_name'].trim().slice(0, 80)
-    : 'Mailadriel MCP Client';
+    : 'Assistwen MCP Client';
   const rand = new Uint8Array(12);
   crypto.getRandomValues(rand);
   const clientId = 'mcl_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -126,7 +126,7 @@ export function oauthProtectedResourceMetadata(origin: string): Record<string, u
   return {
     resource: `${origin}/mcp`,
     authorization_servers: [origin],
-    scopes_supported: ['mailadriel:read', 'mailadriel:propose'],
+    scopes_supported: ['assistwen:read', 'assistwen:propose'],
     bearer_methods_supported: ['header'],
   };
 }
@@ -141,6 +141,6 @@ export function oauthAuthorizationServerMetadata(origin: string): Record<string,
     grant_types_supported: ['authorization_code'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: ['mailadriel:read', 'mailadriel:propose'],
+    scopes_supported: ['assistwen:read', 'assistwen:propose'],
   };
 }

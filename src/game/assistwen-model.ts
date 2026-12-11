@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Pure runtime-agnostic Mirror Spire v2 game engine for Mailadriel.
+// Pure runtime-agnostic Mirror Spire v2 Executive Assistant game engine for Assistwen.
 // Zero node:* or DOM dependencies so Node, Browser HUD, and Cloudflare Workers share one model.
 
 export type CardIntent = 'vip' | 'calendar' | 'scroll' | 'sweep' | 'draft';
@@ -479,7 +479,7 @@ export function buildQuietSpireReport(state: SpireState, remainingInboxCount: nu
   };
 }
 
-/** Serializes `.mailadriel/spire.json` schema v1 deterministically. */
+/** Serializes `.assistwen/spire.json` schema v1 deterministically. */
 export function serializeSpireState(state: SpireState): string {
   return JSON.stringify(state, null, 2);
 }
@@ -492,7 +492,7 @@ function readNonNegInt(v: unknown, fallback: number, max = Number.MAX_SAFE_INTEG
   return v;
 }
 
-/** Validates and parses `.mailadriel/spire.json` schema v1 strictly. */
+/** Validates and parses `.assistwen/spire.json` schema v1 strictly. */
 export function parseSpireState(raw: string): SpireState {
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed['schemaVersion'] !== 1) {

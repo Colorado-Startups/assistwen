@@ -42,7 +42,7 @@ test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains
 });
 
 test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, mixed case, and uninstall', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mailadriel-connect-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-connect-'));
   try {
     assert.equal(ALLOWED_CLIENTS.length, 8);
     const url = 'https://spire.example.workers.dev';
@@ -60,7 +60,7 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
     assert.equal(fs.statSync(antPath).mode & 0o777, 0o600);
     const parsed = JSON.parse(fs.readFileSync(antPath, 'utf8'));
     assert.equal(parsed.mcpServers.other.serverUrl, 'https://other.example.com/mcp');
-    assert.equal(parsed.mcpServers.mailadriel.serverUrl, `${url}/mcp`);
+    assert.equal(parsed.mcpServers.assistwen.serverUrl, `${url}/mcp`);
 
     // Goose YAML merge (including extensions: {} empty map) + clean removal back to extensions: {}
     const gooseEmptyPath = path.join(tmp, 'goose-empty.yaml');
@@ -68,7 +68,7 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
     connectClient('Goose', url, { configPath: gooseEmptyPath });
     const gAdded = fs.readFileSync(gooseEmptyPath, 'utf8');
     assert.equal((gAdded.match(/^extensions:/gm) || []).length, 1);
-    assert.match(gAdded, /mailadriel:/);
+    assert.match(gAdded, /assistwen:/);
     uninstallClient('Goose', { configPath: gooseEmptyPath });
     assert.equal(fs.readFileSync(gooseEmptyPath, 'utf8'), 'provider: google\nextensions: {}\n');
 
@@ -81,10 +81,10 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
       assert.doesNotMatch(raw, /Bearer|apiKey|token/i);
     }
 
-    // Uninstall JSON removes only mailadriel
+    // Uninstall JSON removes only assistwen
     uninstallClient('antigravity', { configPath: antPath });
     const afterUninstall = JSON.parse(fs.readFileSync(antPath, 'utf8'));
-    assert.equal(afterUninstall.mcpServers.mailadriel, undefined);
+    assert.equal(afterUninstall.mcpServers.assistwen, undefined);
     assert.equal(afterUninstall.mcpServers.other.serverUrl, 'https://other.example.com/mcp');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -92,7 +92,7 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
 });
 
 test('refuses symlinked config targets and executes cleanly when CLI is invoked via npm bin symlink', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mailadriel-sym-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-sym-'));
   try {
     const target = path.join(tmp, 'real.json');
     fs.writeFileSync(target, '{}');
@@ -104,8 +104,8 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
     fs.symlinkSync(tmp, symDir);
     assert.throws(() => connectClient('antigravity', 'https://spire.example.workers.dev', { configPath: path.join(symDir, 'cfg.json') }), /symlink/i);
 
-    // Invoke CLI via symlink (mimics node_modules/.bin/mailadriel-connect)
-    const symBin = path.join(tmp, 'mailadriel-connect');
+    // Invoke CLI via symlink (mimics node_modules/.bin/assistwen-connect)
+    const symBin = path.join(tmp, 'assistwen-connect');
     fs.symlinkSync(path.resolve('tools/connect-ai.mjs'), symBin);
     const out = execFileSync(process.execPath, [
       symBin,
@@ -133,7 +133,7 @@ test('stripJsoncComments preserves string contents and plugin skills cite real M
   assert.match(mergeGooseYaml('', 'https://spire.example.workers.dev/mcp'), /uri: https:\/\/spire\.example\.workers\.dev\/mcp/);
 
   const pluginJson = JSON.parse(fs.readFileSync('plugin/plugin.json', 'utf8'));
-  assert.equal(pluginJson.name, 'mailadriel');
+  assert.equal(pluginJson.name, 'assistwen');
   assert.equal(pluginJson.mcp.readOnlyPlusPropose, true);
   for (const rel of pluginJson.skills) {
     const body = fs.readFileSync(path.join('plugin', rel), 'utf8');

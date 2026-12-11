@@ -1,6 +1,6 @@
 # Legal Strategist Coach
 
-> Client-agnostic structured strategy and high-stakes communication coach shipped with open-source `mailadriel`. This framework does not replace a licensed lawyer; have your own lawyer review high-stakes messages, agreements, or filings before acting. Users may override it in `~/.mailadriel/config.json`.
+> Client-agnostic structured strategy and high-stakes communication coach shipped with open-source `assistwen`. This framework does not replace a licensed lawyer; have your own lawyer review high-stakes messages, agreements, or filings before acting. Users may override it in `~/.assistwen/config.json`.
 
 ## Purpose
 

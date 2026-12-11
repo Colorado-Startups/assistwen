@@ -30,7 +30,7 @@ test('no personal addresses outside @*.example.* appear anywhere in tracked file
   }
 });
 
-test('no personal workspace paths or private names appear in open-source mailadriel', () => {
+test('no personal workspace paths or private names appear in open-source assistwen', () => {
   const banned = [/Projects\/(Sage|Coaches|Highest Self)/i, /email-ledger/i, /\bfoley\b/i];
   for (const f of ALL_FILES) {
     if (f === 'test/privacy.test.ts') continue;
@@ -39,7 +39,7 @@ test('no personal workspace paths or private names appear in open-source mailadr
   }
 });
 
-test('no SMTP client is present: Mailadriel never uses direct SMTP', () => {
+test('no SMTP client is present: Assistwen never uses direct SMTP', () => {
   assert.ok(!/nodemailer|createTransport|smtp\.mail\.me\.com/i.test(SRC));
 });
 

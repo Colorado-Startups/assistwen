@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Configure any of the 8 allowed AI Desktop Apps for Mailadriel Remote /mcp (OAuth 2.1 DCR + PKCE S256).
+// Configure any of the 8 allowed AI Desktop Apps for Assistwen Remote /mcp (OAuth 2.1 DCR + PKCE S256).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -197,9 +197,9 @@ export function mergeJsonConfig(existingText, client, mcpUrl, uninstall = false)
   const next = { ...parsed };
   const section = next[rootKey] && typeof next[rootKey] === 'object' && !Array.isArray(next[rootKey]) ? { ...next[rootKey] } : {};
   if (uninstall) {
-    delete section['mailadriel'];
+    delete section['assistwen'];
   } else {
-    section['mailadriel'] = value;
+    section['assistwen'] = value;
   }
   next[rootKey] = section;
   return `${JSON.stringify(next, null, 2)}\n`;
@@ -214,7 +214,7 @@ export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
     if (uninstall) return `${lines.join('\n')}${lines.length ? '\n' : ''}`;
     const block = [
       'extensions:',
-      '  mailadriel:',
+      '  assistwen:',
       '    type: streamable_http',
       `    uri: ${mcpUrl}`,
       '    enabled: true',
@@ -232,7 +232,7 @@ export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
   let skipping = false;
   for (const line of section) {
     if (/^  [a-zA-Z0-9_-]+:/.test(line)) {
-      skipping = line.startsWith('  mailadriel:');
+      skipping = line.startsWith('  assistwen:');
       if (skipping) continue;
     } else if (skipping && (/^    /.test(line) || line.trim() === '')) {
       continue;
@@ -244,7 +244,7 @@ export function mergeGooseYaml(existingText, mcpUrl, uninstall = false) {
 
   const addition = uninstall
     ? []
-    : ['  mailadriel:', '    type: streamable_http', `    uri: ${mcpUrl}`, '    enabled: true'];
+    : ['  assistwen:', '    type: streamable_http', `    uri: ${mcpUrl}`, '    enabled: true'];
 
   const combined = [...filtered, ...addition];
   const hasEntries = combined.some((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));

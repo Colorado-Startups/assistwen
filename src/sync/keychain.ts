@@ -5,7 +5,7 @@ const exec = promisify(execFile);
 
 /**
  * Read a password from the macOS Keychain.
- * Read-only by design: Mailhub never writes credentials. Users add each item
+ * Read-only by design: Assistwen never writes credentials. Users add each item
  * directly with `security add-generic-password` so secret values never touch config files.
  */
 export async function keychainPassword(service: string, account: string): Promise<string> {

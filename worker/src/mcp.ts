@@ -6,7 +6,7 @@ import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, listCalendarWindow, threadKeyFor } from '../../src/store/messages.ts';
 import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest } from '../../src/attachments/scrolls.ts';
 import { suggestThreeSlots, buildEventProposalFromThread } from '../../src/calendar/chrono.ts';
-import { rankForClarity, rankProgressFraction } from '../../src/game/mailadriel-model.ts';
+import { rankForClarity, rankProgressFraction } from '../../src/game/assistwen-model.ts';
 
 export interface McpToolSpec {
   readonly name: string;
@@ -277,7 +277,7 @@ registerTool('spire_status', {
 });
 
 registerTool('list_approvals', {
-  description: 'List pending Wax Seal items awaiting explicit owner confirmation in Mailadriel App.',
+  description: 'List pending Wax Seal items awaiting explicit owner confirmation in Assistwen App.',
   inputSchema: { type: 'object', properties: {} },
 }, (sql) =>
   sql.all(
@@ -303,7 +303,7 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
       id,
       result: {
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'mailadriel-spire-mcp', version: '1.0.0' },
+        serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
         capabilities: { tools: {} },
       },
     };

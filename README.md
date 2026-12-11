@@ -1,11 +1,11 @@
-# Mailadriel (`may-LAD-ree-ul`)
+# Assistwen (`uh-SIST-wen`)
 
-Open-source gamified Inbox Zero, Calendar Harmony, and Sealed Scroll engine across **Google Workspace**, **Microsoft 365**, and **Apple iCloud**, paired with `$0` Cloudflare Edge `/mcp` and 8 allowed AI Desktop Apps. Apache-2.0.
+Open-source gamified Executive Assistant for Inbox Zero, Chrono Calendar scheduling, contacts, and Sealed Scroll Drive triage across **Google Workspace**, **Microsoft 365**, and **Apple iCloud**, paired with `$0` Cloudflare Edge `/mcp` and 8 allowed AI Desktop Apps. Apache-2.0.
 
 ```mermaid
 flowchart LR
   AI["8 Allowed AI Desktop Apps<br/>Antigravity · Gemini · OpenCode · Devin<br/>Goose · Zed · Claude · Copilot/M365"] -->|"/mcp (Read + Propose)"| CF["Buyer's $0 Cloudflare Edge<br/>1 Worker + 1 SQLite Durable Object"]
-  CF <-->|"/link HMAC WS"| APP["Mailadriel Engine / Store App<br/>Mirror Spire v2 + Wax Seal + 10s Recall"]
+  CF <-->|"/link HMAC WS"| APP["Assistwen Engine / Store App<br/>Mirror Spire v2 + Wax Seal + 10s Recall"]
   APP -->|"Only After Wax Seal Click"| WS["Google · Microsoft 365 · Apple iCloud"]
 ```
 
@@ -23,7 +23,7 @@ flowchart LR
 | Path | Role | Details |
 |---|---|---|
 | `src/` | Core store, classifier, Apple bridge, stdio MCP server | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts) |
-| `bin/` | CLI entrypoints for sync and stdio MCP | [`bin/mailadriel-sync.ts`](bin/mailadriel-sync.ts), [`bin/mailadriel-mcp.ts`](bin/mailadriel-mcp.ts) |
+| `bin/` | CLI entrypoints for sync and stdio MCP | [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
 | `coaches/` | Email Responder & Legal Strategist prompt frameworks | [`coaches/email-responder.md`](coaches/email-responder.md), [`coaches/legal-strategist.md`](coaches/legal-strategist.md) |
 | `test/` | Node 26 unit, privacy, safety, and MCP test suite | [`test/privacy.test.ts`](test/privacy.test.ts), [`test/mcp.test.ts`](test/mcp.test.ts) |
 | `docs/wiki/` | Visual architecture, game, connector, and setup wiki | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
@@ -34,10 +34,10 @@ flowchart LR
 
 | Surface | Link |
 |---|---|
-| **Project Board** | [Board #14: Mailadriel](https://github.com/orgs/Colorado-Startups/projects/14) |
-| **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/mailadriel/issues) |
-| **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/mailadriel/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
-| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/mailadriel-pro` |
+| **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
+| **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
+| **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
+| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-pro` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
 ## Quickstart

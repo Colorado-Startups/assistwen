@@ -99,7 +99,7 @@
           ]
         },
         {
-          "doc": "plugin/skills/mailadriel-triage/SKILL.md",
+          "doc": "plugin/skills/assistwen-triage/SKILL.md",
           "area": [
             "plugin/plugin.json",
             "src/game/",
@@ -108,7 +108,7 @@
           ]
         },
         {
-          "doc": "plugin/skills/mailadriel-calendar/SKILL.md",
+          "doc": "plugin/skills/assistwen-calendar/SKILL.md",
           "area": [
             "plugin/plugin.json",
             "src/calendar/",

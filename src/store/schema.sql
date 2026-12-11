@@ -1,4 +1,4 @@
--- Mailadriel store. Headers and plain-text bodies only: no HTML, no attachment bytes.
+-- Assistwen store. Headers and plain-text bodies only: no HTML, no attachment bytes.
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 

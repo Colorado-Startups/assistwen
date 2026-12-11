@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Mailadriel Cloudflare Worker entrypoint: routes public health/OAuth metadata,
+// Assistwen Cloudflare Worker entrypoint: routes public health/OAuth metadata,
 // owner-approved OAuth 2.1 /authorize + /token, authenticated /mcp, HMAC /link, and HUD assets.
 
 import {
@@ -9,7 +9,7 @@ import {
   verifyLinkHmac,
 } from './auth.ts';
 
-export { MailadrielSpire } from './do.ts';
+export { AssistwenSpire } from './do.ts';
 
 export interface SpireStub {
   fetch(request: Request): Promise<Response>;
@@ -54,7 +54,7 @@ async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const u = new URL(request.url);
-    const spireName = env.SPIRE_NAME?.trim() || 'mailadriel-spire';
+    const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
     const stub = env.SPIRE.get(env.SPIRE.idFromName(spireName));
     const upgradeHeader = (request.headers.get('upgrade') ?? '').toLowerCase();
 
@@ -96,8 +96,8 @@ export default {
     }
 
     if (u.pathname === '/link' || u.pathname.startsWith('/link/')) {
-      const sig = request.headers.get('x-mailadriel-sig');
-      const ts = request.headers.get('x-mailadriel-ts');
+      const sig = request.headers.get('x-assistwen-sig');
+      const ts = request.headers.get('x-assistwen-ts');
       if (request.method === 'GET' || request.method === 'HEAD') {
         const ok = await verifyLinkHmac(env.LINK_HMAC_SECRET, sig, ts, '');
         if (!ok) return json({ error: 'Invalid or expired HMAC signature on /link' }, 401);
@@ -135,6 +135,6 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return json({ ok: true, service: 'mailadriel-spire', mcp: `${u.origin}/mcp` });
+    return json({ ok: true, service: 'assistwen-spire', mcp: `${u.origin}/mcp` });
   },
 };

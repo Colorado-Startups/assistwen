@@ -34,7 +34,7 @@ const EMPTY_IDENTITY_CONFIG: IdentityConfig = {
 };
 
 function defaultConfigPath(): string {
-  return process.env['MAILADRIEL_CONFIG'] ?? process.env['MAILHUB_CONFIG'] ?? join(homedir(), '.mailadriel', 'config.json');
+  return process.env['ASSISTWEN_CONFIG'] ?? process.env['MAILADRIEL_CONFIG'] ?? process.env['MAILHUB_CONFIG'] ?? join(homedir(), '.assistwen', 'config.json');
 }
 
 function expandHome(p: string): string {

@@ -1,13 +1,13 @@
 {
-  "name": "mailadriel",
-  "version": "1.0.0",
+  "name": "assistwen",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Local-first gamified email, calendar, and drive scroll triage. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
+  "description": "Local-first gamified Executive Assistant for Inbox Zero, Chrono Calendar scheduling, contacts, and drive scroll attachments. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
   "bin": {
-    "mailadriel-connect": "tools/connect-ai.mjs",
-    "mailadriel-mcp": "bin/mailadriel-mcp.ts",
-    "mailadriel-sync": "bin/mailadriel-sync.ts"
+    "assistwen-connect": "tools/connect-ai.mjs",
+    "assistwen-mcp": "bin/assistwen-mcp.ts",
+    "assistwen-sync": "bin/assistwen-sync.ts"
   },
   "engines": {
     "node": ">=22"
@@ -15,9 +15,9 @@
   "scripts": {
     "build": "echo \"no build step: Node runs TypeScript directly\"",
     "test": "node --test \"test/**/*.test.ts\"",
-    "sync": "node --experimental-strip-types bin/mailadriel-sync.ts",
+    "sync": "node --experimental-strip-types bin/assistwen-sync.ts",
     "typecheck": "tsc --noEmit",
-    "mcp": "node bin/mailadriel-mcp.ts",
+    "mcp": "node bin/assistwen-mcp.ts",
     "lint:dashes": "python3 -I tools/check_dashes.py"
   },
   "dependencies": {
