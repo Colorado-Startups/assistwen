@@ -46,6 +46,7 @@ async function apiJson<T = Record<string, unknown>>(p: string, o?: RequestInit):
 const post = (p: string, b: unknown) => apiJson(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
 const modals = () => import('./hud-modals.js');
 const visHand = () => (S.senderFilter ? S.hand.filter((c) => c.from_addr.trim().toLowerCase() === S.senderFilter) : S.hand);
+const busy = () => S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
 const remount = () => { if (S.tab !== 'hand') void modals().then((m) => m.mountArenaTab(S.tab, $('arenaMount'), S, host)); };
 const host = { post, setTab, render, remount };
 
@@ -106,7 +107,7 @@ function render(): void {
   });
   $('handList')!.replaceChildren(...(cards.length ? cards : [el('p', 'sub', 'Mirror Spire clear. Quiet Spire ready.')]));
 
-  const load = computeLoadPct(S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+  const load = computeLoadPct(busy());
   txt('loadBadge', `Load ${load.pct}%`);
   $('loadBadge')!.className = load.overCap ? 'pill warn' : 'pill';
   $('loadBar')!.style.width = `${load.pct}%`;
@@ -172,17 +173,20 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function bootstrap(): Promise<void> {
-  const [spire, hand, cal, contactsR, personaR, purityR, scr, app] = await Promise.all(
-    ['spire', 'hand', 'calendar', 'contacts', 'persona', 'deck-purity', 'scrolls', 'approvals'].map((p) => apiJson<Record<string, unknown>>(`/api/${p}`)),
-  );
+  const spire = await apiJson<typeof S.spire>('/api/spire');
   if (!spire) {
     const { DEMO } = await import('./demo.js');
     Object.assign(S, { ...DEMO, jokers: [...DEMO.persona.activeJokers], queue: [], demoMode: true });
+    render();
+    return;
   }
-  if (typeof spire?.['clarity_xp'] === 'number') S.spire = spire as ArenaHostState['spire'];
+  if (typeof spire.clarity_xp === 'number') S.spire = spire;
+  const [hand, cal, contactsR, personaR, purityR, scr, app] = await Promise.all(
+    'hand,calendar,contacts,persona,deck-purity,scrolls,approvals'.split(',').map((p) => apiJson<Record<string, unknown>>(`/api/${p}`)),
+  );
   if (hand?.['hand']) S.hand = hand['hand'] as HandItem[];
   if (cal?.['events']) S.events = cal['events'] as CalEvent[];
-  S.slots = (cal?.['slots'] as SlotItem[] | undefined)?.length ? (cal!['slots'] as SlotItem[]) : S.slots.length ? S.slots : deriveOpenSlots(S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+  S.slots = (cal?.['slots'] as SlotItem[] | undefined)?.length ? (cal!['slots'] as SlotItem[]) : deriveOpenSlots(busy());
   if (contactsR?.['contacts']) S.contacts = (contactsR['contacts'] as Array<DemoContact & { threadCount?: number; lastContactAt?: string }>).map((c) => ({ ...c, replyCount: c.replyCount ?? c.threadCount ?? 0, lastReplyAt: c.lastReplyAt ?? c.lastContactAt ?? '' }));
   const p = personaR?.['persona'] as Record<string, unknown> | undefined;
   if (p) {
