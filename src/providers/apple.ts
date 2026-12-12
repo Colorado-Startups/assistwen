@@ -166,21 +166,49 @@ function parseIcsDateTime(raw: string, tzId?: string): { readonly iso: string; r
   };
 }
 
+interface RawVeventDraft {
+  uid?: string;
+  summary?: string;
+  start?: string;
+  end?: string;
+  tz?: string;
+  transp?: string;
+}
+
+function applyVeventLine(current: RawVeventDraft, clean: string): void {
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx === -1) return;
+  const left = clean.slice(0, colonIdx);
+  const val = clean.slice(colonIdx + 1);
+  const [prop, ...params] = left.split(';');
+  const upperProp = (prop ?? '').toUpperCase();
+  const tzParam = params
+    .find((p) => p.toUpperCase().startsWith('TZID='))
+    ?.slice(5)
+    .replace(/^"(.*)"$/, '$1');
+
+  if (upperProp === 'UID') current.uid = val.trim();
+  else if (upperProp === 'SUMMARY') current.summary = val.replace(/\\,/g, ',').replace(/\\n/g, ' ').trim();
+  else if (upperProp === 'TRANSP') current.transp = val.trim().toUpperCase();
+  else if (upperProp === 'DTSTART') {
+    const dt = parseIcsDateTime(val, tzParam);
+    current.start = dt.iso;
+    current.tz = dt.tz;
+  } else if (upperProp === 'DTEND') {
+    current.end = parseIcsDateTime(val, tzParam ?? current.tz).iso;
+  }
+}
+
 /** Parses folded RFC 5545 iCalendar text and extracts VEVENT busy/free blocks in UTC ISO format. */
 export function parseIcsEvents(icsText: string): AppleCalDavEvent[] {
-  const unfolded = icsText.replace(/\r?\n[ \t]/g, '');
-  const lines = unfolded.split(/\r?\n/);
+  const lines = icsText.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
   const events: AppleCalDavEvent[] = [];
-  let current: { uid?: string; summary?: string; start?: string; end?: string; tz?: string; transp?: string } | null = null;
+  let current: RawVeventDraft | null = null;
   let alarmDepth = 0;
 
   for (const line of lines) {
     const clean = line.trim();
-    if (clean === 'BEGIN:VEVENT') {
-      current = {};
-      alarmDepth = 0;
-      continue;
-    }
+    if (clean === 'BEGIN:VEVENT') { current = {}; alarmDepth = 0; continue; }
     if (clean === 'END:VEVENT') {
       if (current?.uid && current.start && current.end) {
         events.push({
@@ -197,39 +225,9 @@ export function parseIcsEvents(icsText: string): AppleCalDavEvent[] {
       continue;
     }
     if (!current) continue;
-    if (clean === 'BEGIN:VALARM') {
-      alarmDepth += 1;
-      continue;
-    }
-    if (clean === 'END:VALARM') {
-      alarmDepth = Math.max(0, alarmDepth - 1);
-      continue;
-    }
-    // Nested VALARM blocks must not overwrite parent VEVENT SUMMARY/DTSTART/DTEND
-    if (alarmDepth > 0) continue;
-
-    const colonIdx = clean.indexOf(':');
-    if (colonIdx === -1) continue;
-    const left = clean.slice(0, colonIdx);
-    const val = clean.slice(colonIdx + 1);
-    const [prop, ...params] = left.split(';');
-    const upperProp = (prop ?? '').toUpperCase();
-    const tzParam = params
-      .find((p) => p.toUpperCase().startsWith('TZID='))
-      ?.slice(5)
-      .replace(/^"(.*)"$/, '$1');
-
-    if (upperProp === 'UID') current.uid = val.trim();
-    else if (upperProp === 'SUMMARY') current.summary = val.replace(/\\,/g, ',').replace(/\\n/g, ' ').trim();
-    else if (upperProp === 'TRANSP') current.transp = val.trim().toUpperCase();
-    else if (upperProp === 'DTSTART') {
-      const dt = parseIcsDateTime(val, tzParam);
-      current.start = dt.iso;
-      current.tz = dt.tz;
-    } else if (upperProp === 'DTEND') {
-      const dt = parseIcsDateTime(val, tzParam ?? current.tz);
-      current.end = dt.iso;
-    }
+    if (clean === 'BEGIN:VALARM') { alarmDepth += 1; continue; }
+    if (clean === 'END:VALARM') { alarmDepth = Math.max(0, alarmDepth - 1); continue; }
+    if (alarmDepth === 0) applyVeventLine(current, clean);
   }
   return events;
 }

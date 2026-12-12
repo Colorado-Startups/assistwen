@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Loads owner identity config and enforces protected-login send and forward guards.
+
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

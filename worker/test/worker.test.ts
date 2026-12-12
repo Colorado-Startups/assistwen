@@ -356,18 +356,43 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   const { code } = (await authRes.json()) as { code: string };
   assert.match(code, /^asto_/);
 
-  // Verify browser form code exchanges cleanly at /token with read-only scope and enforces OAuth scopes
+  // Verify duplicate form params preserve URLSearchParams.get() first-value semantics without prototype pollution
+  const dupAuth = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ clientId, redirectUri: 'http://127.0.0.1:4555/callback', codeChallenge: challenge, state: 'st_dup' }),
+    }),
+    env,
+  );
+  const { code: dupCode } = (await dupAuth.json()) as { code: string };
+  const dupFirstBad = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=authorization_code&code=${encodeURIComponent(dupCode)}&client_id=${encodeURIComponent(clientId)}&client_id=evil&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_verifier=wrong&code_verifier=${encodeURIComponent(verifier)}&__proto__=polluted`,
+    }),
+    env,
+  );
+  assert.equal(dupFirstBad.status, 400);
+  assert.equal(((await dupFirstBad.json()) as { error: string }).error, 'invalid_grant');
+
+  // Verify browser form code exchanges cleanly at /token (preserving first-value duplicate params) with read-only scope and enforces OAuth scopes
   const formTokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+      body: `${new URLSearchParams({
         grant_type: 'authorization_code',
         code: formCode,
         client_id: clientId,
         redirect_uri: 'http://127.0.0.1:4555/callback',
         code_verifier: verifier,
-      }).toString(),
+      }).toString()}&client_id=evil_second&code_verifier=wrong_second&__proto__=polluted`,
     }),
     env,
   );

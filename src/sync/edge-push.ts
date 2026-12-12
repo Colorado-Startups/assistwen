@@ -2,7 +2,7 @@
 // RAM-only Apple/IMAP + CalDAV feeder that signs and pushes sync batches to Cloudflare AssistwenSpire (/link/sync)
 // without opening or writing any local SQLite database on disk (0 B local mail cache).
 
-import { ImapFlow } from 'imapflow';
+import { ImapFlow, type FetchMessageObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { parseHeaders, addressOf } from '../classify/headers.ts';
 import { classifySender } from '../classify/sender.ts';
@@ -74,6 +74,14 @@ export interface SyncCliOptions {
   readonly workerUrl?: string;
 }
 
+function readSyncFlagValue(argv: readonly string[], index: number, flag: string): { value: string; nextIndex: number } {
+  const arg = argv[index] ?? '';
+  if (arg.includes('=')) {
+    return { value: arg.slice(flag.length + 1), nextIndex: index };
+  }
+  return { value: argv[index + 1] ?? '', nextIndex: index + 1 };
+}
+
 /** Parses `assistwen-sync` CLI flags cleanly for both local and `--mode cloudflare-only` runs. */
 export function parseSyncCliArgs(argv: readonly string[]): SyncCliOptions {
   let mode: 'local' | 'cloudflare-only' = 'local';
@@ -84,24 +92,28 @@ export function parseSyncCliArgs(argv: readonly string[]): SyncCliOptions {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? '';
     if (arg === '--mode' || arg === '--mode=cloudflare-only' || arg === '--mode=local') {
-      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (argv[++i] ?? '');
-      if (val !== 'local' && val !== 'cloudflare-only') {
-        throw new Error(`Unsupported --mode: ${val}`);
+      const parsed = readSyncFlagValue(argv, i, '--mode');
+      i = parsed.nextIndex;
+      if (parsed.value !== 'local' && parsed.value !== 'cloudflare-only') {
+        throw new Error(`Unsupported --mode: ${parsed.value}`);
       }
-      mode = val;
+      mode = parsed.value;
     } else if (arg === '--limit' || arg.startsWith('--limit=')) {
-      const val = arg.includes('=') ? arg.slice('--limit='.length) : (argv[++i] ?? '');
-      const n = Number(val);
-      if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid --limit: ${val}`);
+      const parsed = readSyncFlagValue(argv, i, '--limit');
+      i = parsed.nextIndex;
+      const n = Number(parsed.value);
+      if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid --limit: ${parsed.value}`);
       limit = Math.trunc(n);
     } else if (arg === '--account' || arg.startsWith('--account=')) {
-      const val = arg.includes('=') ? arg.slice('--account='.length) : (argv[++i] ?? '');
-      if (!val) throw new Error('Missing value for --account');
-      accountId = val;
+      const parsed = readSyncFlagValue(argv, i, '--account');
+      i = parsed.nextIndex;
+      if (!parsed.value) throw new Error('Missing value for --account');
+      accountId = parsed.value;
     } else if (arg === '--worker-url' || arg.startsWith('--worker-url=')) {
-      const val = arg.includes('=') ? arg.slice('--worker-url='.length) : (argv[++i] ?? '');
-      if (!val) throw new Error('Missing value for --worker-url');
-      workerUrl = val;
+      const parsed = readSyncFlagValue(argv, i, '--worker-url');
+      i = parsed.nextIndex;
+      if (!parsed.value) throw new Error('Missing value for --worker-url');
+      workerUrl = parsed.value;
     }
   }
 
@@ -175,6 +187,59 @@ export async function pushSyncBatchToEdge(params: {
   return (await res.json()) as EdgePushResult;
 }
 
+async function parseImapMessageForEdge(
+  msg: FetchMessageObject,
+  acct: ImapAccount,
+  identity: IdentityConfig,
+  mailbox: string,
+): Promise<EdgeSyncMessage> {
+  const h = parseHeaders(msg.headers?.toString() ?? '');
+  const messageId = (h['message-id'] ?? `<uid-${msg.uid}@${acct.id}>`).trim();
+  const fromAddr = addressOf(h['from']);
+  const subject = msg.envelope?.subject ?? h['subject'] ?? '';
+  const isFromOwner = isOwnAddress(fromAddr, identity);
+
+  let bodyText = '';
+  let attachmentNames: string[] = [];
+  if (msg.source) {
+    const parsed = await simpleParser(msg.source, { skipHtmlToText: false });
+    bodyText = (parsed.text ?? '').slice(0, EDGE_BODY_MAX_CHARS);
+    attachmentNames = (parsed.attachments ?? [])
+      .map((a) => a.filename ?? 'unnamed')
+      .slice(0, 50);
+  }
+
+  const senderClass = classifySender({
+    headers: h,
+    subject,
+    fromAddr,
+    ownAddresses: identity.ownAddresses,
+  });
+  const mapped = mapAppleImapEnvelope({
+    accountId: acct.id,
+    messageId,
+    fromAddr,
+    toAddrs: (msg.envelope?.to ?? []).map((a) => a.address ?? '').filter(Boolean),
+    subject,
+    dateIso: (msg.envelope?.date instanceof Date ? msg.envelope.date : new Date()).toISOString(),
+    folder: mailbox,
+    bodyText,
+    attachmentNames,
+  });
+  return {
+    messageId: mapped.messageId,
+    fromAddr: mapped.fromAddr,
+    toAddrs: mapped.toAddrs,
+    subject: mapped.subject,
+    date: mapped.date,
+    folder: mapped.folder,
+    isFromOwner,
+    bodyText: mapped.bodyText,
+    attachmentNames: mapped.attachmentNames,
+    senderClass,
+  };
+}
+
 /** Reads Apple/IMAP mailbox messages strictly into RAM (zero SQLite disk writes). */
 export async function fetchImapMessagesToMemory(
   acct: ImapAccount,
@@ -207,9 +272,7 @@ export async function fetchImapMessagesToMemory(
       try {
         const count = typeof client.mailbox === 'object' ? client.mailbox.exists : 0;
         if (!count) continue;
-        const limit = opts.limit ?? 500;
-        const from = Math.max(1, count - limit + 1);
-
+        const from = Math.max(1, count - (opts.limit ?? 500) + 1);
         for await (const msg of client.fetch(`${from}:*`, {
           uid: true,
           envelope: true,
@@ -217,52 +280,7 @@ export async function fetchImapMessagesToMemory(
           headers: true,
           source: true,
         })) {
-          const raw = msg.headers?.toString() ?? '';
-          const h = parseHeaders(raw);
-          const messageId = (h['message-id'] ?? `<uid-${msg.uid}@${acct.id}>`).trim();
-          const fromAddr = addressOf(h['from']);
-          const subject = msg.envelope?.subject ?? h['subject'] ?? '';
-          const isFromOwner = isOwnAddress(fromAddr, identity);
-
-          let bodyText = '';
-          let attachmentNames: string[] = [];
-          if (msg.source) {
-            const parsed = await simpleParser(msg.source, { skipHtmlToText: false });
-            bodyText = (parsed.text ?? '').slice(0, EDGE_BODY_MAX_CHARS);
-            attachmentNames = (parsed.attachments ?? [])
-              .map((a) => a.filename ?? 'unnamed')
-              .slice(0, 50);
-          }
-
-          const senderClass = classifySender({
-            headers: h,
-            subject,
-            fromAddr,
-            ownAddresses: identity.ownAddresses,
-          });
-          const mapped = mapAppleImapEnvelope({
-            accountId: acct.id,
-            messageId,
-            fromAddr,
-            toAddrs: (msg.envelope?.to ?? []).map((a) => a.address ?? '').filter(Boolean),
-            subject,
-            dateIso: (msg.envelope?.date instanceof Date ? msg.envelope.date : new Date()).toISOString(),
-            folder: mailbox,
-            bodyText,
-            attachmentNames,
-          });
-          out.push({
-            messageId: mapped.messageId,
-            fromAddr: mapped.fromAddr,
-            toAddrs: mapped.toAddrs,
-            subject: mapped.subject,
-            date: mapped.date,
-            folder: mapped.folder,
-            isFromOwner,
-            bodyText: mapped.bodyText,
-            attachmentNames: mapped.attachmentNames,
-            senderClass,
-          });
+          out.push(await parseImapMessageForEdge(msg, acct, identity, mailbox));
           if (out.length % 50 === 0) opts.onProgress?.(mailbox, out.length);
         }
       } finally {
@@ -379,6 +397,32 @@ export function createAppleCalDavReader(params: {
   };
 }
 
+async function syncSingleAccountToEdge(
+  acct: ImapAccount,
+  opts: CloudflareOnlySyncOptions,
+  limit: number,
+): Promise<EdgePushResult> {
+  const messages = opts.readImapMessages
+    ? await opts.readImapMessages(acct, opts.identity, limit)
+    : await fetchImapMessagesToMemory(acct, opts.identity, { limit });
+  const events = opts.readCalendarEvents ? await opts.readCalendarEvents(acct) : [];
+  const contacts = opts.readContacts ? await opts.readContacts(acct) : [];
+  const provider: EdgeSyncBatch['provider'] = isAppleHost(acct.host) ? 'icloud' : 'imap';
+  return pushSyncBatchToEdge({
+    workerUrl: opts.workerUrl,
+    hmacSecret: opts.hmacSecret,
+    fetchFn: opts.fetchFn,
+    batch: {
+      accountId: acct.id,
+      address: acct.login,
+      provider,
+      messages,
+      events,
+      contacts,
+    },
+  });
+}
+
 /**
  * Runs `--mode cloudflare-only` sync strictly in RAM, signing and pushing batches
  * to `<workerUrl>/link/sync` with zero local SQLite writes.
@@ -393,27 +437,7 @@ export async function runCloudflareOnlySync(opts: CloudflareOnlySyncOptions): Pr
 
   for (const acct of opts.accounts) {
     try {
-      const messages = opts.readImapMessages
-        ? await opts.readImapMessages(acct, opts.identity, limit)
-        : await fetchImapMessagesToMemory(acct, opts.identity, { limit });
-      const events = opts.readCalendarEvents ? await opts.readCalendarEvents(acct) : [];
-      const contacts = opts.readContacts ? await opts.readContacts(acct) : [];
-
-      const provider: EdgeSyncBatch['provider'] = isAppleHost(acct.host) ? 'icloud' : 'imap';
-
-      const result = await pushSyncBatchToEdge({
-        workerUrl: opts.workerUrl,
-        hmacSecret: opts.hmacSecret,
-        fetchFn: opts.fetchFn,
-        batch: {
-          accountId: acct.id,
-          address: acct.login,
-          provider,
-          messages,
-          events,
-          contacts,
-        },
-      });
+      const result = await syncSingleAccountToEdge(acct, opts, limit);
       accountsSynced += 1;
       pushedMessages += result.syncedMessages;
       pushedEvents += result.syncedEvents;

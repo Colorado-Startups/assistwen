@@ -97,6 +97,32 @@ function collectKeywords(options: VoiceGateOptions): string[] {
   return out;
 }
 
+function findProtectedRecipientLeaks(draft: DraftVoiceInput, options: VoiceGateOptions): string[] {
+  const protectedSet = new Set<string>();
+  for (const raw of [...(options.protectedAddresses ?? []), ...(options.ownAddresses ?? [])]) {
+    const addr = addressOf(raw);
+    if (addr) protectedSet.add(addr);
+  }
+  const leaks: string[] = [];
+  for (const raw of [...(draft.to ?? []), ...(draft.cc ?? [])]) {
+    const addr = addressOf(raw);
+    if (addr && protectedSet.has(addr) && !leaks.includes(addr)) leaks.push(addr);
+  }
+  return leaks;
+}
+
+function evaluateInitiativeAlignment(
+  fullText: string,
+  options: VoiceGateOptions,
+): { readonly matchedKeywords: readonly string[]; readonly score: number } {
+  const keywords = collectKeywords(options);
+  const bodyTerms = new Set(tokenizeKeywords(fullText));
+  const fullLower = fullText.toLowerCase();
+  const matchedKeywords = keywords.filter((kw) => bodyTerms.has(kw) || fullLower.includes(kw));
+  const score = keywords.length === 0 ? 1 : Number((matchedKeywords.length / keywords.length).toFixed(4));
+  return { matchedKeywords, score };
+}
+
 /**
  * Validates a drafted email against Assistwen voice, recipient, leak, and initiative gates.
  */
@@ -105,16 +131,10 @@ export function checkDraftVoice(draft: DraftVoiceInput, options: VoiceGateOption
   const fullText = `${draft.subject ?? ''}\n${draft.body}`;
 
   if (fullText.includes('\u2014')) {
-    issues.push({
-      code: 'em_dash',
-      message: 'Draft contains a Unicode em dash (\\u2014).',
-    });
+    issues.push({ code: 'em_dash', message: 'Draft contains a Unicode em dash (\\u2014).' });
   }
   if (fullText.includes(' \u2013 ')) {
-    issues.push({
-      code: 'en_dash',
-      message: 'Draft contains a spaced en dash.',
-    });
+    issues.push({ code: 'en_dash', message: 'Draft contains a spaced en dash.' });
   }
 
   const maxSentences =
@@ -129,44 +149,22 @@ export function checkDraftVoice(draft: DraftVoiceInput, options: VoiceGateOption
     });
   }
 
-  const protectedSet = new Set<string>();
-  for (const raw of [...(options.protectedAddresses ?? []), ...(options.ownAddresses ?? [])]) {
-    const addr = addressOf(raw);
-    if (addr) protectedSet.add(addr);
-  }
-
-  const leakedRecipients: string[] = [];
-  for (const raw of [...(draft.to ?? []), ...(draft.cc ?? [])]) {
-    const addr = addressOf(raw);
-    if (addr && protectedSet.has(addr) && !leakedRecipients.includes(addr)) {
-      leakedRecipients.push(addr);
-    }
-  }
+  const leakedRecipients = findProtectedRecipientLeaks(draft, options);
   if (leakedRecipients.length > 0) {
     issues.push({
       code: 'protected_recipient',
       message: `Protected or own address(es) must not appear in to/cc: ${leakedRecipients.join(', ')}.`,
     });
   }
-
   if (/\[image:/i.test(fullText) || /Reference\//i.test(fullText)) {
-    issues.push({
-      code: 'internal_marker',
-      message: 'Draft contains internal leak markers ([image: or Reference/).',
-    });
+    issues.push({ code: 'internal_marker', message: 'Draft contains internal leak markers ([image: or Reference/).' });
   }
 
-  const keywords = collectKeywords(options);
-  const bodyTerms = new Set(tokenizeKeywords(fullText));
-  const fullLower = fullText.toLowerCase();
-  const matchedKeywords = keywords.filter((kw) => bodyTerms.has(kw) || fullLower.includes(kw));
-  const initiativeAlignmentScore =
-    keywords.length === 0 ? 1 : Number((matchedKeywords.length / keywords.length).toFixed(4));
-
+  const { matchedKeywords, score: initiativeAlignmentScore } = evaluateInitiativeAlignment(fullText, options);
   if (
     options.minAlignmentScore !== undefined &&
     Number.isFinite(options.minAlignmentScore) &&
-    keywords.length > 0 &&
+    collectKeywords(options).length > 0 &&
     initiativeAlignmentScore < options.minAlignmentScore
   ) {
     issues.push({

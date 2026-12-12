@@ -16,6 +16,7 @@ Open a GitHub Security Advisory on `Colorado-Startups/assistwen` for any securit
 | Control | Implementation |
 |---|---|
 | Credentials stay in macOS Keychain | Read-only lookup in `src/sync/keychain.ts`; users create Keychain items themselves |
+| Edge secret-field deny gate | `SECRET_CONFIG_KEYS` in `worker/src/do.ts` rejects secret keys in `/link/configure` so tokens stay in Worker Env bindings only |
 | No SMTP and no direct sending | Apple Mail opens reply drafts behind the owner's click (`src/compose/applescript.ts`) |
 | No destructive mail deletion | Append-only `actions` table; no `DELETE FROM messages` path in `src/store/` |
 | Login identity protection | `assertSendable()` and `assertForwardTarget()` in `src/identity.ts` |

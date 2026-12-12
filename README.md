@@ -18,21 +18,18 @@ flowchart LR
 | **Scroll Vault** | Drive / OneDrive / iCloud attachments | Drive Compass recent ranker (`F`), zero raw blobs in SQLite | External-recipient leak check + `> 3 MB` uploadSession |
 | **Storm Boss Waves** | Backlog clearing without burnout | 5 phased waves (*Newsletter Swarm* to *VIP Summit*) + Tier A/B Deck Culls | Aligned Unsubscribe Gate + Quiet Spire exit |
 
-## Folder Map
+## Code Area Map
 
-| Path | Role | Details |
-|---|---|---|
-| `src/` | Core store, classifier, Apple bridge, stdio MCP server | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts) |
-| `bin/` | CLI entrypoints for setup, sync, and stdio MCP | [`bin/assistwen-setup.ts`](bin/assistwen-setup.ts), [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
-| `templates/buyer-vault/` | Zero-mail GitHub Vault starter (`product.lock`, `bump.yml`, `rules.json`) | [`templates/buyer-vault/README.md`](templates/buyer-vault/README.md) |
-| `worker/` | `$0` Cloudflare Worker, `AssistwenSpire` SQLite DO, Streamable HTTP `/mcp` | [`worker/src/index.ts`](worker/src/index.ts), [`worker/src/do.ts`](worker/src/do.ts), [`worker/src/mcp.ts`](worker/src/mcp.ts) |
-| `game/public/` | Sunlit Mirror Spire v2 web HUD (`<15 KB` startup JS), Chrono Grid, GLB viewer | [`game/public/index.html`](game/public/index.html), [`game/public/app.js`](game/public/app.js), [`game/public/chrono.js`](game/public/chrono.js) |
-| `plugin/` | Portable AI Desktop App skill bundle for 8 allowed clients | [`plugin/README.md`](plugin/README.md), [`plugin/plugin.json`](plugin/plugin.json) |
-| `coaches/` | Email Responder & Legal Strategist prompt frameworks | [`coaches/email-responder.md`](coaches/email-responder.md), [`coaches/legal-strategist.md`](coaches/legal-strategist.md) |
-| `test/` | Node 26 unit, privacy, safety, and MCP test suite | [`test/privacy.test.ts`](test/privacy.test.ts), [`test/mcp.test.ts`](test/mcp.test.ts) |
-| `docs/wiki/` | Visual architecture, game, connector, and setup wiki | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
-| `tools/` | Brand and dash hygiene checks | [`tools/check-dashes.ts`](tools/check-dashes.ts) |
-| `quality/` | Quality, Speed and Consumption and Process configs | [`quality/config.json`](quality/config.json), [`quality/targets/github.json`](quality/targets/github.json) |
+| Area | Path | Purpose | Key Files |
+|---|---|---|---|
+| **Core Engine** | [`src/`](src/) | SQLite/FTS5 store, classifier, Chrono calendar, providers, Voice Gate, stdio MCP, RAM edge sync | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts), [`src/sync/edge-push.ts`](src/sync/edge-push.ts) |
+| **Cloudflare Edge** | [`worker/src/`](worker/src/) | `$0` Cloudflare Worker router, `AssistwenSpire` SQLite DO, OAuth 2.1 + Streamable HTTP `/mcp` | [`worker/src/index.ts`](worker/src/index.ts), [`worker/src/do.ts`](worker/src/do.ts), [`worker/src/mcp.ts`](worker/src/mcp.ts), [`worker/src/auth.ts`](worker/src/auth.ts) |
+| **Mirror Spire HUD** | [`game/src/`](game/src/) | Sunlit TypeScript UI compiled to [`game/public/`](game/public/) (`<15 KB` startup JS), Chrono Grid, Canvas Spire | [`game/src/app.ts`](game/src/app.ts), [`game/src/chrono.ts`](game/src/chrono.ts), [`game/src/spire-canvas.ts`](game/src/spire-canvas.ts), [`game/src/hud-modals.ts`](game/src/hud-modals.ts) |
+| **CLI Binaries** | [`bin/`](bin/) | CLI entrypoints for buyer vault setup, IMAP/Edge sync, and stdio MCP | [`bin/assistwen-setup.ts`](bin/assistwen-setup.ts), [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
+| **Vault Starter** | [`templates/`](templates/) | Zero-mail GitHub Vault template (`product.lock`, `bump.yml`, `rules.json`, persona files) | [`templates/buyer-vault/README.md`](templates/buyer-vault/README.md) |
+| **AI Client Bundle** | [`plugin/`](plugin/) | Portable AI Desktop App skill bundle and connector configs for 8 allowed clients | [`plugin/README.md`](plugin/README.md), [`plugin/plugin.json`](plugin/plugin.json) |
+| **Coaches & Docs** | [`coaches/`](coaches/), [`docs/wiki/`](docs/wiki/) | Email Responder & Legal Strategist coach frameworks and architecture wiki | [`coaches/email-responder.md`](coaches/email-responder.md), [`docs/wiki/Home.md`](docs/wiki/Home.md) |
+| **Quality & Tests** | [`test/`](test/), [`tools/`](tools/), [`quality/`](quality/) | Node 26 unit/privacy/MCP tests, dash hygiene check, Quality Speed & Consumption config | [`test/privacy.test.ts`](test/privacy.test.ts), [`tools/check-dashes.ts`](tools/check-dashes.ts), [`quality/config.json`](quality/config.json) |
 
 ## Governance & Links
 

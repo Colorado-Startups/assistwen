@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Parses raw RFC 5322 email headers, addresses, registrable domains, and auth stamps.
+
 import type { Headers } from './types.ts';
 
 /** Parse a raw header block into a lowercased map, unfolding continuation lines. */

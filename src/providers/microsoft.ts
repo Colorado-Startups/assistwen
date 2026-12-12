@@ -68,6 +68,44 @@ export function buildMicrosoftAuthUrl(params: {
   return u.toString();
 }
 
+interface RawGraphDeltaItem {
+  id?: string;
+  conversationId?: string;
+  from?: { emailAddress?: { address?: string } };
+  toRecipients?: Array<{ emailAddress?: { address?: string } }>;
+  subject?: string;
+  receivedDateTime?: string;
+  bodyPreview?: string;
+  hasAttachments?: boolean;
+  '@removed'?: unknown;
+}
+
+function mapGraphDeltaItem(item: RawGraphDeltaItem): GraphDeltaMessage {
+  if (item['@removed'] !== undefined && item['@removed'] !== null) {
+    return {
+      id: item.id ?? '',
+      conversationId: item.conversationId ?? '',
+      fromAddr: '',
+      toAddrs: [],
+      subject: '',
+      receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
+      bodyPreview: '',
+      hasAttachments: false,
+      removed: true,
+    };
+  }
+  return {
+    id: item.id ?? '',
+    conversationId: item.conversationId ?? '',
+    fromAddr: item.from?.emailAddress?.address ?? '',
+    toAddrs: (item.toRecipients ?? []).map((r) => r.emailAddress?.address ?? '').filter(Boolean),
+    subject: item.subject ?? '',
+    receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
+    bodyPreview: item.bodyPreview ?? '',
+    hasAttachments: Boolean(item.hasAttachments),
+  };
+}
+
 /**
  * Fetches Inbox `/delta` pages safely. Refuses `@odata.nextLink` or `@odata.deltaLink`
  * targeting any host outside `graph.microsoft.com`.
@@ -90,58 +128,18 @@ export async function fetchGraphInboxDelta(
   for (let page = 0; page < 10 && nextUrl !== null && messages.length < cap; page += 1) {
     assertAllowedOrigin(nextUrl, MS_ALLOWED_HOSTS);
     const res = await fetchFn(nextUrl, {
-      headers: {
-        authorization: `Bearer ${bearer}`,
-        Prefer: `odata.maxpagesize=${pageSize}`,
-      },
+      headers: { authorization: `Bearer ${bearer}`, Prefer: `odata.maxpagesize=${pageSize}` },
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Microsoft Graph delta failed (HTTP ${res.status})`);
     const body = (await res.json()) as {
-      value?: Array<{
-        id?: string;
-        conversationId?: string;
-        from?: { emailAddress?: { address?: string } };
-        toRecipients?: Array<{ emailAddress?: { address?: string } }>;
-        subject?: string;
-        receivedDateTime?: string;
-        bodyPreview?: string;
-        hasAttachments?: boolean;
-        '@removed'?: unknown;
-      }>;
+      value?: RawGraphDeltaItem[];
       '@odata.nextLink'?: string;
       '@odata.deltaLink'?: string;
     };
-    for (const item of body.value ?? []) {
-      const isRemoved = item['@removed'] !== undefined && item['@removed'] !== null;
-      if (isRemoved) {
-        messages.push({
-          id: item.id ?? '',
-          conversationId: item.conversationId ?? '',
-          fromAddr: '',
-          toAddrs: [],
-          subject: '',
-          receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
-          bodyPreview: '',
-          hasAttachments: false,
-          removed: true,
-        });
-      } else {
-        messages.push({
-          id: item.id ?? '',
-          conversationId: item.conversationId ?? '',
-          fromAddr: item.from?.emailAddress?.address ?? '',
-          toAddrs: (item.toRecipients ?? [])
-            .map((r) => r.emailAddress?.address ?? '')
-            .filter(Boolean),
-          subject: item.subject ?? '',
-          receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
-          bodyPreview: item.bodyPreview ?? '',
-          hasAttachments: Boolean(item.hasAttachments),
-        });
-      }
-    }
+    for (const item of body.value ?? []) messages.push(mapGraphDeltaItem(item));
+
     if (typeof body['@odata.deltaLink'] === 'string') {
       assertAllowedOrigin(body['@odata.deltaLink'], MS_ALLOWED_HOSTS);
       deltaLink = body['@odata.deltaLink'];

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// CLI entrypoint for local SQLite IMAP sync or RAM-only Cloudflare Edge push.
+
 import { openDb } from '../src/store/db.ts';
 import { loadIdentityConfig } from '../src/identity.ts';
 import { syncImapAccount } from '../src/sync/imap.ts';

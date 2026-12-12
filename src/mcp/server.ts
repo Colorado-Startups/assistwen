@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Local stdio MCP server exposing read-only mail search and approval-gated draft tools.
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -32,9 +35,7 @@ const WRITE_IDEMPOTENT_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfig()): McpServer {
-  const server = new McpServer({ name: 'assistwen', version: '1.1.0' });
-
+function registerReadTools(server: McpServer, db: DB, identity: IdentityConfig): void {
   server.registerTool('search', {
     title: 'Search all mail',
     description:
@@ -108,7 +109,9 @@ export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfi
       catch { return text(`Coach file not readable at ${target}.`); }
     }
   });
+}
 
+function registerWriteTools(server: McpServer, db: DB): void {
   server.registerTool('save_draft', {
     title: 'Save a coach draft',
     description:
@@ -177,7 +180,12 @@ export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfi
     logAction(db, 'tag', String(messageId), `${facet}:${name}`);
     return text(`Tagged ${facet}:${name}.`);
   });
+}
 
+export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfig()): McpServer {
+  const server = new McpServer({ name: 'assistwen', version: '1.1.0' });
+  registerReadTools(server, db, identity);
+  registerWriteTools(server, db);
   return server;
 }
 

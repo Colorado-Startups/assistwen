@@ -594,51 +594,22 @@ function readNonNegInt(v: unknown, fallback: number, max = Number.MAX_SAFE_INTEG
   return v;
 }
 
-/** Validates and parses `.assistwen/spire.json` schema v1 strictly. */
-export function parseSpireState(raw: string): SpireState {
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed['schemaVersion'] !== 1) {
-    throw new Error('Unsupported or invalid Mirror Spire schema version');
+function parseCharmArray(raw: unknown, errLabel: string, maxLen?: number): CharmId[] {
+  if (!Array.isArray(raw) || (maxLen !== undefined && raw.length > maxLen)) {
+    throw new Error(`Invalid ${errLabel} list in spire.json`);
   }
-  const mode = parsed['mode'];
-  if (mode !== 'relaxed_flow' && mode !== 'sprint_5min') {
-    throw new Error('Invalid play mode in spire.json');
-  }
-  const clarityXp = readNonNegInt(parsed['clarityXp'], -1);
-  if (clarityXp < 0) throw new Error('Invalid clarityXp in spire.json');
-
-  const rawCharms = parsed['charms'];
-  if (rawCharms !== undefined && !Array.isArray(rawCharms)) throw new Error('Invalid charms list');
-  const charms = (rawCharms ?? []).map((c) => {
-    if (typeof c !== 'string' || !VALID_CHARMS.has(c)) throw new Error('Invalid charm entry in spire.json');
+  return raw.map((c) => {
+    if (typeof c !== 'string' || !VALID_CHARMS.has(c)) {
+      throw new Error(`Invalid ${errLabel} entry in spire.json`);
+    }
     return c as CharmId;
   });
+}
 
-  const rawJokers = parsed['activeJokers'];
-  if (rawJokers !== undefined && (!Array.isArray(rawJokers) || rawJokers.length > MAX_ACTIVE_JOKERS)) {
-    throw new Error('Invalid activeJokers list in spire.json');
-  }
-  const activeJokers: CharmId[] = rawJokers === undefined
-    ? ['dawn_shield']
-    : rawJokers.map((j) => {
-        if (typeof j !== 'string' || !VALID_CHARMS.has(j)) throw new Error('Invalid activeJokers entry in spire.json');
-        return j as CharmId;
-      });
-
-  const rawRestDays = parsed['restDays'];
-  if (rawRestDays !== undefined && !Array.isArray(rawRestDays)) {
-    throw new Error('Invalid restDays list in spire.json');
-  }
-  const restDays: string[] = (rawRestDays ?? []).map((d) => {
-    if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) {
-      throw new Error('Invalid restDays entry in spire.json');
-    }
-    return d;
-  });
-
-  const rawHand = parsed['hand'];
-  if (rawHand !== undefined && !Array.isArray(rawHand)) throw new Error('Invalid hand array');
-  const hand: HandCard[] = (rawHand ?? []).map((item) => {
+function parseHandCards(rawHand: unknown): HandCard[] {
+  if (rawHand === undefined) return [];
+  if (!Array.isArray(rawHand)) throw new Error('Invalid hand array');
+  return rawHand.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid card in spire.json');
     const c = item as Record<string, unknown>;
     if (
@@ -660,10 +631,29 @@ export function parseSpireState(raw: string): SpireState {
         : {}),
     };
   });
+}
 
-  const rawRecalls = parsed['recalls'];
-  if (rawRecalls !== undefined && !Array.isArray(rawRecalls)) throw new Error('Invalid recalls array');
-  const recalls: RecallTicket[] = (rawRecalls ?? []).map((item) => {
+function parseRecallReversal(raw: unknown): RecallDelta | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Malformed reversal entry in spire.json');
+  }
+  const rev = raw as Record<string, unknown>;
+  return {
+    clarityDelta: readNonNegInt(rev['clarityDelta'], 0),
+    clearedDelta: readNonNegInt(rev['clearedDelta'], 0),
+    repliedDelta: readNonNegInt(rev['repliedDelta'], 0),
+    scheduledDelta: readNonNegInt(rev['scheduledDelta'], 0),
+    scrollsDelta: readNonNegInt(rev['scrollsDelta'], 0),
+    cullsDelta: readNonNegInt(rev['cullsDelta'], 0),
+    minutesDelta: readNonNegInt(rev['minutesDelta'], 0),
+  };
+}
+
+function parseRecallTickets(rawRecalls: unknown): RecallTicket[] {
+  if (rawRecalls === undefined) return [];
+  if (!Array.isArray(rawRecalls)) throw new Error('Invalid recalls array');
+  return rawRecalls.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid recall ticket in spire.json');
     const r = item as Record<string, unknown>;
     if (
@@ -680,23 +670,8 @@ export function parseSpireState(raw: string): SpireState {
     ) {
       throw new Error('Malformed recall entry in spire.json');
     }
-    let reversal: RecallDelta | undefined;
-    if (r['reversal'] !== undefined) {
-      if (!r['reversal'] || typeof r['reversal'] !== 'object' || Array.isArray(r['reversal'])) {
-        throw new Error('Malformed reversal entry in spire.json');
-      }
-      const rev = r['reversal'] as Record<string, unknown>;
-      reversal = {
-        clarityDelta: readNonNegInt(rev['clarityDelta'], 0),
-        clearedDelta: readNonNegInt(rev['clearedDelta'], 0),
-        repliedDelta: readNonNegInt(rev['repliedDelta'], 0),
-        scheduledDelta: readNonNegInt(rev['scheduledDelta'], 0),
-        scrollsDelta: readNonNegInt(rev['scrollsDelta'], 0),
-        cullsDelta: readNonNegInt(rev['cullsDelta'], 0),
-        minutesDelta: readNonNegInt(rev['minutesDelta'], 0),
-      };
-    }
-    const ticket: RecallTicket = {
+    const reversal = parseRecallReversal(r['reversal']);
+    return {
       id: r['id'],
       kind: r['kind'] as RecallTicket['kind'],
       summary: r['summary'],
@@ -705,7 +680,36 @@ export function parseSpireState(raw: string): SpireState {
       status: r['status'] as RecallTicket['status'],
       ...(reversal ? { reversal } : {}),
     };
-    return ticket;
+  });
+}
+
+/** Validates and parses `.assistwen/spire.json` schema v1 strictly. */
+export function parseSpireState(raw: string): SpireState {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed['schemaVersion'] !== 1) {
+    throw new Error('Unsupported or invalid Mirror Spire schema version');
+  }
+  const mode = parsed['mode'];
+  if (mode !== 'relaxed_flow' && mode !== 'sprint_5min') {
+    throw new Error('Invalid play mode in spire.json');
+  }
+  const clarityXp = readNonNegInt(parsed['clarityXp'], -1);
+  if (clarityXp < 0) throw new Error('Invalid clarityXp in spire.json');
+
+  const charms = parsed['charms'] === undefined ? [] : parseCharmArray(parsed['charms'], 'charms');
+  const activeJokers: CharmId[] = parsed['activeJokers'] === undefined
+    ? ['dawn_shield']
+    : parseCharmArray(parsed['activeJokers'], 'activeJokers', MAX_ACTIVE_JOKERS);
+
+  const rawRestDays = parsed['restDays'];
+  if (rawRestDays !== undefined && !Array.isArray(rawRestDays)) {
+    throw new Error('Invalid restDays list in spire.json');
+  }
+  const restDays: string[] = (rawRestDays ?? []).map((d) => {
+    if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      throw new Error('Invalid restDays entry in spire.json');
+    }
+    return d;
   });
 
   return {
@@ -729,8 +733,8 @@ export function parseSpireState(raw: string): SpireState {
     scheduledCount: readNonNegInt(parsed['scheduledCount'], 0),
     scrollsAttached: readNonNegInt(parsed['scrollsAttached'], 0),
     minutesReclaimed: readNonNegInt(parsed['minutesReclaimed'], 0),
-    hand,
-    recalls,
+    hand: parseHandCards(parsed['hand']),
+    recalls: parseRecallTickets(parsed['recalls']),
     updatedAt: typeof parsed['updatedAt'] === 'string' ? parsed['updatedAt'] : '2026-12-10T00:00:00Z',
   };
 }

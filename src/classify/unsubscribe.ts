@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Two-part unsubscribe safety gate verifying auth stamps and organizational domain alignment.
+
 import type { Headers, UnsubTier } from './types.ts';
 import { domainOf, orgDomain, earliestAuthResults, authPasses } from './headers.ts';
 

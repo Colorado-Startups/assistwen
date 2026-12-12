@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Read-only macOS Keychain password lookup via security find-generic-password.
+
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
