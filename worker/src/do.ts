@@ -1305,6 +1305,63 @@ export class AssistwenSpire {
       return json({ contacts: listVipContacts(this.sql, minVip, limit) });
     }
 
+    if (u.pathname === '/api/contacts' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: 'invalid_json' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'invalid_contact' }, 400);
+      }
+      const b = body as Record<string, unknown>;
+      const rawAddr = typeof b['addr'] === 'string' ? b['addr'] : typeof b['email'] === 'string' ? b['email'] : '';
+      const email = rawAddr.trim().toLowerCase();
+      const at = email.lastIndexOf('@');
+      if (at < 1 || at === email.length - 1) {
+        return json({ error: 'invalid_contact' }, 400);
+      }
+      const vipRaw = b['vipTier'];
+      if (vipRaw !== undefined && (typeof vipRaw !== 'number' || !Number.isFinite(vipRaw) || vipRaw < 0 || vipRaw > 3)) {
+        return json({ error: 'invalid_contact' }, 400);
+      }
+      const existing = this.sql.all<{
+        name: string | null;
+        org_domain: string;
+        vip_tier: number;
+        response_sla_hours: number;
+        thread_count: number;
+        last_contact_at: string | null;
+        provider: string;
+        notes: string | null;
+      }>(
+        'SELECT name, org_domain, vip_tier, response_sla_hours, thread_count, last_contact_at, provider, notes FROM contacts WHERE email = ?',
+        email,
+      )[0];
+      const vipTier = vipRaw !== undefined ? Math.trunc(vipRaw) : (existing?.vip_tier ?? 0);
+      const orgDomain = typeof b['orgDomain'] === 'string' && b['orgDomain'].trim()
+        ? b['orgDomain'].trim().toLowerCase()
+        : (existing?.org_domain ?? email.slice(at + 1));
+      const name = typeof b['name'] === 'string' ? b['name'].trim() || null : (existing?.name ?? null);
+      const responseSlaHours = typeof b['responseSlaHours'] === 'number' && Number.isFinite(b['responseSlaHours']) && b['responseSlaHours'] > 0
+        ? Math.trunc(b['responseSlaHours'])
+        : (existing?.response_sla_hours ?? 24);
+      const notes = typeof b['notes'] === 'string' ? b['notes'] : (existing?.notes ?? null);
+      upsertContact(this.sql, {
+        email,
+        name,
+        orgDomain,
+        vipTier,
+        responseSlaHours,
+        threadCount: existing?.thread_count ?? 0,
+        lastContactAt: existing?.last_contact_at ?? null,
+        provider: existing?.provider ?? 'google',
+        notes,
+      });
+      return json({ ok: true, email, vipTier });
+    }
+
     if (u.pathname === '/api/persona' && request.method === 'GET') {
       const persona = getPersonaProfile(this.sql) ?? {
         id: 1 as const,

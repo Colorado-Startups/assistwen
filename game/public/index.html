@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'">
-  <title>Assistwen | Executive Assistant HUD</title>
+  <title>Assistwen | Mirror Spire v2 HUD</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
-<body data-reduced-motion="false" data-hide-hud="false">
+<body data-reduced-motion="false" data-hide-hud="false" data-high-contrast="false">
   <header class="topbar">
     <div class="brand-lockup">
       <span class="prism-dot" aria-hidden="true"></span>
@@ -18,17 +18,41 @@
       <span class="pill">XP <strong id="xpValue">0</strong></span>
       <span class="pill">Streak <strong id="streakValue">0d</strong></span>
       <span class="pill">Hand <strong id="handValue">0/5</strong></span>
-      <span class="pill shield" id="shieldBadge">Shield Ready</span>
+      <span class="pill">Purity <strong id="purityValue">100%</strong></span>
+      <span class="pill">Attunement <strong id="attunementValue">80%</strong></span>
+      <span class="pill shield" id="shieldBadge">Dawn Shield 1</span>
     </div>
     <nav class="controls" aria-label="Workspace controls">
       <button type="button" class="btn-ghost" id="toggleMotionBtn" aria-pressed="false">Pause motion</button>
       <button type="button" class="btn-ghost" id="toggleHudBtn" aria-pressed="false">Hide Game HUD</button>
+      <button type="button" class="btn-ghost" id="toggleContrastBtn" aria-pressed="false">High contrast</button>
       <button type="button" class="btn-ghost" id="quietSpireBtn">Quiet Spire</button>
       <button type="button" class="btn-primary" id="paletteBtn">Command (Cmd+K)</button>
     </nav>
   </header>
 
-  <main class="shell">
+  <section class="spire-ribbon" id="spireRibbon" aria-label="Combo and Workflow Jokers">
+    <div class="combo-banner hidden" id="comboBanner" role="status" aria-live="polite"></div>
+    <div class="joker-strip" id="jokerStrip" aria-label="Active Workflow Jokers"></div>
+  </section>
+
+  <nav class="arena-tabs" id="arenaTabs" role="tablist" aria-label="Mirror Spire Arenas">
+    <button type="button" class="arena-tab" role="tab" data-tab="hand" aria-selected="true">Hand</button>
+    <button type="button" class="arena-tab" role="tab" data-tab="chrono" aria-selected="false">Chrono-Grid</button>
+    <button type="button" class="arena-tab" role="tab" data-tab="contacts" aria-selected="false">Contacts Hub</button>
+    <button type="button" class="arena-tab" role="tab" data-tab="style" aria-selected="false">Style &amp; Prune Quest</button>
+    <button type="button" class="arena-tab" role="tab" data-tab="scrolls" aria-selected="false">Drive + iWork Scrolls</button>
+  </nav>
+
+  <div class="workspace-bars" id="workspaceBars">
+    <div class="recall-bar hidden" id="recallBar" role="status" aria-live="polite">
+      <span id="recallText">Recall window 10s</span>
+      <button type="button" class="btn-warn" id="recallUndoBtn">Recall Undo (Z)</button>
+    </div>
+    <div class="alert-banner hidden" id="hudToast" role="alert"></div>
+  </div>
+
+  <main class="shell" id="handArena">
     <section class="pane pane-hand" aria-label="Intent Hand">
       <div class="pane-head">
         <h1>Intent Hand</h1>
@@ -37,6 +61,7 @@
       <div class="spire-stage" id="spireStage">
         <canvas id="spireCanvas" width="320" height="120" aria-label="Mirror Spire clarity dial"></canvas>
       </div>
+      <div class="chip-row hidden" id="filterBar"></div>
       <div class="hand-list" id="handList" role="listbox" aria-label="Active 5-card inbox hand"></div>
       <div class="action-bar" role="group" aria-label="Card actions">
         <button type="button" class="btn-primary" data-act="seal">Seal (E)</button>
@@ -51,7 +76,7 @@
     <section class="pane pane-focus" aria-label="Selected Thread and Tools">
       <div class="card-detail" id="cardDetail">
         <h2 id="detailSubject">Select an email card</h2>
-        <p class="meta" id="detailMeta">Keys: J/K move, E seal, R reply, S schedule, C scroll, Z recall.</p>
+        <p class="meta" id="detailMeta">Keys: J/K or 1-5 select, E seal, R rapid-reply, S schedule, C scroll, Z recall.</p>
         <p class="body-preview" id="detailBody"></p>
       </div>
 
@@ -76,15 +101,13 @@
       <section class="panel-box" aria-label="Wax Seal Queue">
         <div class="pane-head">
           <h2>Wax Seal Queue</h2>
-          <div class="recall-bar hidden" id="recallBar">
-            <span id="recallText">Recall window 10s</span>
-            <button type="button" class="btn-warn" id="recallUndoBtn">Recall Undo (Z)</button>
-          </div>
         </div>
         <div class="queue-list" id="queueList"></div>
       </section>
     </section>
   </main>
+
+  <section class="arena-mount hidden" id="arenaMount" role="tabpanel" aria-label="Active Arena"></section>
 
   <dialog id="paletteDialog" class="dialog">
     <form method="dialog">
@@ -104,6 +127,26 @@
     </div>
     <p id="quietSummary"></p>
     <pre class="quiet-pre" id="quietDetails"></pre>
+  </dialog>
+
+  <dialog id="replyDialog" class="dialog" aria-label="Coach Rapid-Reply Drawer">
+    <div class="pane-head">
+      <h2>Coach Rapid-Reply Drawer</h2>
+      <button type="button" class="btn-ghost" id="closeReplyBtn">Close</button>
+    </div>
+    <p class="meta" id="replyMeta"></p>
+    <input type="text" id="replySubjectInput" aria-label="Reply subject" placeholder="Re: Subject">
+    <div class="chip-row" role="group" aria-label="Coach move presets">
+      <button type="button" class="btn-secondary" data-move="yes">Yes</button>
+      <button type="button" class="btn-secondary" data-move="no">Graceful No</button>
+      <button type="button" class="btn-secondary" data-move="redirect">Redirect</button>
+      <button type="button" class="btn-secondary" data-move="boundary">Boundary</button>
+    </div>
+    <textarea id="replyDraftInput" class="reply-textarea" rows="4" aria-label="Reply draft text"></textarea>
+    <div id="replyVoiceStatus" class="pill shield" role="status"></div>
+    <div class="action-bar">
+      <button type="button" class="btn-primary" id="replyStageBtn">Stage Wax-Seal Draft</button>
+    </div>
   </dialog>
 
   <script type="module" src="./chrono.js"></script>
