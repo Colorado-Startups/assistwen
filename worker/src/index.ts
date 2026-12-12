@@ -3,6 +3,7 @@
 // owner-approved OAuth 2.1 /authorize + /token, authenticated /mcp, HMAC /link, and HUD assets.
 
 import {
+  constantTimeEqual,
   oauthAuthorizationServerMetadata,
   oauthProtectedResourceMetadata,
   verifyBearerHeader,
@@ -76,17 +77,26 @@ export default {
     }
 
     if (u.pathname === '/authorize') {
-      if (request.method !== 'POST') {
-        return json({
-          error: 'owner_consent_required',
-          message: 'POST owner Authorization Bearer token with clientId, redirectUri, and codeChallenge to authorize.',
-        }, 401);
+      if (request.method === 'GET') {
+        return stub.fetch(new Request(`${u.origin}/oauth/authorize${u.search}`, { method: 'GET', headers: request.headers }));
       }
-      if (!verifyBearerHeader(request.headers.get('authorization'), env.MCP_BEARER_TOKEN)) {
+      if (request.method !== 'POST') {
+        return json({ error: 'method_not_allowed' }, 405);
+      }
+      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+      const raw = await request.text();
+      let authorized = verifyBearerHeader(request.headers.get('authorization'), env.MCP_BEARER_TOKEN);
+      if (!authorized && ct.includes('application/x-www-form-urlencoded') && env.MCP_BEARER_TOKEN) {
+        const params = new URLSearchParams(raw);
+        const ownerToken = params.get('owner_token') ?? '';
+        if (ownerToken && constantTimeEqual(ownerToken, env.MCP_BEARER_TOKEN)) {
+          authorized = true;
+        }
+      }
+      if (!authorized) {
         return json({ error: 'Owner authorization required' }, 401);
       }
-      const body = await request.text();
-      return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', headers: request.headers, body }));
+      return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', headers: request.headers, body: raw }));
     }
 
     if (u.pathname === '/token') {

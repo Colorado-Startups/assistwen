@@ -172,7 +172,7 @@ test('AssistwenSpire rejects WebSocket hijack on /health, enforces signed GET /l
   assert.equal(preserved.thread_key, 'roadmap proposal');
 });
 
-test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools work, and /link/decide validates states', async () => {
+test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlocks /mcp, all 11 tools + annotations work, and /link/decide validates states', async () => {
   const ctx = createMemoryDurableContext();
   const spire = new AssistwenSpire(ctx);
   const env = makeEnv(spire);
@@ -231,7 +231,7 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   assert.equal(badReg.status, 400);
 
   const goodReg = await worker.fetch(
-    new Request('https://spire.example.com/register', { method: 'POST', body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:4555/callback'], client_name: 'Antigravity' }) }),
+    new Request('https://spire.example.com/register', { method: 'POST', body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:4555/callback'], client_name: 'Antigravity <Test>' }) }),
     env,
   );
   assert.equal(goodReg.status, 201);
@@ -240,10 +240,95 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
 
   const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
   const challenge = await computePkceChallenge(verifier);
-  const authRes = await worker.fetch(
+
+  // GET /authorize rejects unregistered client, wrong redirect_uri, or non-S256 PKCE
+  const badGetAuth = await worker.fetch(
+    new Request(`https://spire.example.com/authorize?client_id=astc_missing&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_challenge=${challenge}&code_challenge_method=S256`),
+    env,
+  );
+  assert.equal(badGetAuth.status, 400);
+  const badRedirectAuth = await worker.fetch(
+    new Request(`https://spire.example.com/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent('https://evil.example.org/cb')}&code_challenge=${challenge}&code_challenge_method=S256`),
+    env,
+  );
+  assert.equal(badRedirectAuth.status, 400);
+
+  // GET /authorize renders strict-CSP HTML consent form with escaped client name and zero inline script
+  const getAuth = await worker.fetch(
+    new Request(`https://spire.example.com/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_challenge=${challenge}&code_challenge_method=S256&state=st_browser&scope=${encodeURIComponent('assistwen:read')}`),
+    env,
+  );
+  assert.equal(getAuth.status, 200);
+  assert.match(getAuth.headers.get('content-type') ?? '', /^text\/html/);
+  const csp = getAuth.headers.get('content-security-policy') ?? '';
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /form-action 'self'/);
+  const html = await getAuth.text();
+  assert.match(html, /<form method="POST" action="\/authorize">/);
+  assert.match(html, /name="owner_token"/);
+  assert.match(html, /Antigravity &lt;Test&gt;/);
+  assert.doesNotMatch(html, /<script|\u2014| \u2013 /i);
+
+  // POST /authorize form submit rejects bad owner_token and 302-redirects with code+state on match
+  const badFormAuth = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: 'http://127.0.0.1:4555/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: 'st_browser',
+        owner_token: 'wrong-token',
+      }).toString(),
+    }),
+    env,
+  );
+  assert.equal(badFormAuth.status, 401);
+
+  const formAuth = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: 'http://127.0.0.1:4555/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: 'st_browser',
+        owner_token: env.MCP_BEARER_TOKEN,
+      }).toString(),
+    }),
+    env,
+  );
+  assert.equal(formAuth.status, 302);
+  const formLoc = new URL(formAuth.headers.get('location') ?? '');
+  assert.equal(formLoc.origin + formLoc.pathname, 'http://127.0.0.1:4555/callback');
+  assert.equal(formLoc.searchParams.get('state'), 'st_browser');
+  const formCode = formLoc.searchParams.get('code') ?? '';
+  assert.match(formCode, /^asto_/);
+
+  // POST /authorize JSON without Accept: application/json returns 302; with Accept: application/json returns JSON
+  const json302Auth = await worker.fetch(
     new Request('https://spire.example.com/authorize', {
       method: 'POST',
       headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ clientId, redirectUri: 'http://127.0.0.1:4555/callback', codeChallenge: challenge, state: 'st302' }),
+    }),
+    env,
+  );
+  assert.equal(json302Auth.status, 302);
+  assert.match(json302Auth.headers.get('location') ?? '', /code=asto_.*&state=st302/);
+
+  const authRes = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
       body: JSON.stringify({ clientId, redirectUri: 'http://127.0.0.1:4555/callback', codeChallenge: challenge, state: 'st1' }),
     }),
     env,
@@ -251,6 +336,24 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
   assert.equal(authRes.status, 200);
   const { code } = (await authRes.json()) as { code: string };
   assert.match(code, /^asto_/);
+
+  // Verify browser form code exchanges cleanly at /token
+  const formTokenRes = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: formCode,
+        client_id: clientId,
+        redirect_uri: 'http://127.0.0.1:4555/callback',
+        code_verifier: verifier,
+      }).toString(),
+    }),
+    env,
+  );
+  assert.equal(formTokenRes.status, 200);
+  assert.match(((await formTokenRes.json()) as { access_token: string }).access_token, /^ast_/);
 
   const tokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {
@@ -291,9 +394,47 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
     );
 
   const listRes = (await (await callMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()) as {
-    result: { tools: unknown[] };
+    result: {
+      tools: Array<{
+        name: string;
+        annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
+      }>;
+    };
   };
-  assert.equal(listRes.result.tools.length, 9);
+  assert.equal(listRes.result.tools.length, 11);
+  for (const tool of listRes.result.tools) {
+    assert.ok(tool.annotations, `${tool.name} should include MCP annotations`);
+    assert.equal(tool.annotations.destructiveHint, false);
+    assert.equal(tool.annotations.openWorldHint, false);
+    if (tool.name.startsWith('propose_')) {
+      assert.equal(tool.annotations.readOnlyHint, false);
+    } else {
+      assert.equal(tool.annotations.readOnlyHint, true);
+      assert.equal(tool.annotations.idempotentHint, true);
+    }
+  }
+
+  // OpenAI-compatible search + fetch aliases work over read-only FTS5
+  const searchRes = (await (await callMcp({
+    jsonrpc: '2.0',
+    id: 101,
+    method: 'tools/call',
+    params: { name: 'search', arguments: { query: 'budget' } },
+  })).json()) as { result: { content: Array<{ text: string }> } };
+  const searchData = JSON.parse(searchRes.result.content[0]!.text) as { results: Array<{ id: string; title: string; url: string }> };
+  assert.equal(searchData.results.length, 1);
+  assert.equal(searchData.results[0]!.id, '<m-fts-1@example.org>');
+  assert.equal(searchData.results[0]!.title, 'Re: Q4 Budget Deck');
+
+  const fetchRes = (await (await callMcp({
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'tools/call',
+    params: { name: 'fetch', arguments: { id: searchData.results[0]!.url } },
+  })).json()) as { result: { content: Array<{ text: string }> } };
+  const fetchData = JSON.parse(fetchRes.result.content[0]!.text) as { id: string; text: string };
+  assert.equal(fetchData.id, '<m-fts-1@example.org>');
+  assert.match(fetchData.text, /Need budget confirmation/);
 
   const calOnlyConflict = (await (
     await callMcp({

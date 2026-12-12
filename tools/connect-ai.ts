@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Configure any of the 8 allowed AI Desktop Apps for Assistwen Remote /mcp (OAuth 2.1 DCR + PKCE S256).
+// Configure any of the 13 AI Desktop Apps for Assistwen Remote /mcp (OAuth 2.1 DCR + PKCE S256).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -11,12 +11,17 @@ import { pathToFileURL } from 'node:url';
 export const ALLOWED_CLIENTS = Object.freeze([
   'antigravity',
   'gemini',
-  'opencode',
+  'claude',
+  'chatgpt',
+  'codex',
+  'copilot',
+  'grok',
   'devin',
+  'opencode',
   'goose',
   'zed',
-  'claude',
-  'copilot',
+  'lmstudio',
+  'anythingllm',
 ] as const);
 
 export type AllowedClient = (typeof ALLOWED_CLIENTS)[number];
@@ -50,8 +55,10 @@ export interface UninstallResult {
   readonly content?: string;
 }
 
-const DISALLOWED_CLIENTS = new Set(['openai', 'chatgpt', 'grok', 'xai']);
-const BLOCKED_DOMAINS = ['openai.com', 'chatgpt.com', 'x.ai', 'grok.com'];
+const CLIENT_ALIASES: Readonly<Record<string, AllowedClient>> = {
+  openai: 'chatgpt',
+  xai: 'grok',
+};
 
 function isPrivateOrLoopbackHost(host: string): boolean {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
@@ -101,8 +108,7 @@ export function validateMcpUrl(rawUrl: string): string {
   if (
     !host ||
     host.endsWith('.cn') ||
-    isPrivateOrLoopbackHost(host) ||
-    BLOCKED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))
+    isPrivateOrLoopbackHost(host)
   ) {
     throw new Error(`Disallowed MCP host: ${host || 'empty'}`);
   }
@@ -117,9 +123,10 @@ export function validateMcpUrl(rawUrl: string): string {
 }
 
 export function normalizeClient(client: string): AllowedClient {
-  const id = String(client || '').trim().toLowerCase();
-  if (DISALLOWED_CLIENTS.has(id) || !(ALLOWED_CLIENTS as readonly string[]).includes(id)) {
-    throw new Error(`Unsupported or disallowed AI client: ${client}`);
+  const raw = String(client || '').trim().toLowerCase();
+  const id = CLIENT_ALIASES[raw] ?? raw;
+  if (!(ALLOWED_CLIENTS as readonly string[]).includes(id)) {
+    throw new Error(`Unsupported AI client: ${client}`);
   }
   return id as AllowedClient;
 }
@@ -148,8 +155,28 @@ export function resolveClientPath(client: string, options: ClientOptions = {}): 
       if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
       if (platform === 'win32') return path.join(appData, 'Claude', 'claude_desktop_config.json');
       return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+    case 'chatgpt':
+      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'ChatGPT', 'mcp.json');
+      if (platform === 'win32') return path.join(appData, 'ChatGPT', 'mcp.json');
+      return path.join(home, '.config', 'chatgpt', 'mcp.json');
+    case 'codex':
+      return path.join(home, '.codex', 'config.toml');
     case 'copilot':
       return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
+    case 'grok':
+      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Grok', 'mcp.json');
+      if (platform === 'win32') return path.join(appData, 'Grok', 'mcp.json');
+      return path.join(home, '.config', 'grok', 'mcp.json');
+    case 'lmstudio':
+      return path.join(home, '.lmstudio', 'mcp.json');
+    case 'anythingllm':
+      if (platform === 'darwin') {
+        return path.join(home, 'Library', 'Application Support', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+      }
+      if (platform === 'win32') {
+        return path.join(appData, 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+      }
+      return path.join(home, '.config', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
   }
 }
 
@@ -246,8 +273,16 @@ function entryForJsonClient(
       return { rootKey: 'context_servers', value: { url: mcpUrl } };
     case 'claude':
       return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
+    case 'chatgpt':
+      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
     case 'copilot':
       return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
+    case 'grok':
+      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
+    case 'lmstudio':
+      return { rootKey: 'mcpServers', value: { url: mcpUrl } };
+    case 'anythingllm':
+      return { rootKey: 'mcpServers', value: { type: 'streamable', url: mcpUrl } };
     default:
       throw new Error(`No JSON schema for ${client}`);
   }
@@ -329,6 +364,31 @@ export function mergeGooseYaml(existingText: string, mcpUrl: string, uninstall =
   return `${out.join('\n')}\n`;
 }
 
+export function mergeCodexToml(existingText: string, mcpUrl: string, uninstall = false): string {
+  const lines = existingText ? existingText.replace(/\r\n/g, '\n').split('\n') : [];
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+
+  const out: string[] = [];
+  let inAssistwen = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\[/.test(trimmed)) {
+      inAssistwen = trimmed === '[mcp_servers.assistwen]';
+      if (inAssistwen) continue;
+    } else if (inAssistwen) {
+      continue;
+    }
+    out.push(line);
+  }
+  while (out.length > 0 && out[out.length - 1] === '') out.pop();
+
+  if (!uninstall) {
+    if (out.length > 0) out.push('');
+    out.push('[mcp_servers.assistwen]', `url = ${JSON.stringify(mcpUrl)}`);
+  }
+  return out.length > 0 ? `${out.join('\n')}\n` : '';
+}
+
 function assertNoSymlink(filePath: string): void {
   const parent = path.dirname(filePath);
   for (const candidate of [parent, filePath]) {
@@ -375,7 +435,9 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
   const content =
     id === 'goose'
       ? mergeGooseYaml(existing, validUrl, false)
-      : mergeJsonConfig(existing, id, validUrl, false);
+      : id === 'codex'
+        ? mergeCodexToml(existing, validUrl, false)
+        : mergeJsonConfig(existing, id, validUrl, false);
 
   if (options.dryRun) {
     return { ok: true, dryRun: true, client: id, path: filePath, mcpUrl: validUrl, content };
@@ -395,7 +457,9 @@ export function uninstallClient(client: string, options: ClientOptions = {}): Un
   const content =
     id === 'goose'
       ? mergeGooseYaml(existing, '', true)
-      : mergeJsonConfig(existing, id, '', true);
+      : id === 'codex'
+        ? mergeCodexToml(existing, '', true)
+        : mergeJsonConfig(existing, id, '', true);
 
   if (options.dryRun) {
     return { ok: true, dryRun: true, client: id, path: filePath, changed: existing !== content, content };

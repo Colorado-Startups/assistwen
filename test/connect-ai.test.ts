@@ -8,43 +8,42 @@ import path from 'node:path';
 import {
   ALLOWED_CLIENTS,
   connectClient,
+  mergeCodexToml,
   mergeGooseYaml,
+  resolveClientPath,
   stripJsoncComments,
   uninstallClient,
   validateMcpUrl,
 } from '../tools/connect-ai.ts';
 
-test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains, trailing dots, and loopback hosts', () => {
+test('validates HTTPS MCP endpoints, allows OpenAI/Grok hosts, and rejects .cn and loopback/SSRF hosts', () => {
   assert.equal(validateMcpUrl('https://spire.example.workers.dev'), 'https://spire.example.workers.dev/mcp');
   assert.equal(validateMcpUrl('https://fc-spire.example.workers.dev'), 'https://fc-spire.example.workers.dev/mcp');
   assert.equal(validateMcpUrl('https://fd-mail.example.workers.dev'), 'https://fd-mail.example.workers.dev/mcp');
+  assert.equal(validateMcpUrl('https://api.openai.com/mcp'), 'https://api.openai.com/mcp');
+  assert.equal(validateMcpUrl('https://chatgpt.com/mcp'), 'https://chatgpt.com/mcp');
+  assert.equal(validateMcpUrl('https://x.ai/mcp'), 'https://x.ai/mcp');
+  assert.equal(validateMcpUrl('https://grok.com/mcp'), 'https://grok.com/mcp');
   for (const badUrl of [
     'http://spire.example.workers.dev',
-    'https://api.openai.com./mcp',
-    'https://openai.com/mcp',
-    'https://chat.openai.com/mcp',
-    'https://x.ai/mcp',
-    'https://sub.api.x.ai/mcp',
-    'https://grok.com/mcp',
-    'https://api.grok.com/mcp',
     'https://mirror.example.cn./mcp',
+    'https://sub.example.cn/mcp',
     'https://127.0.0.1/mcp',
     'https://[::1]/mcp',
     'https://localhost/mcp',
     'https://10.0.0.1/mcp',
+    'https://192.168.1.10/mcp',
     'https://user:pass@spire.example.org/mcp',
   ]) {
     assert.throws(() => validateMcpUrl(badUrl), `Expected rejection for ${badUrl}`);
   }
-  for (const bad of ['openai', 'chatgpt', 'grok', 'xai']) {
-    assert.throws(() => connectClient(bad, 'https://spire.example.workers.dev'));
-  }
+  assert.throws(() => connectClient('unknown-ai-client', 'https://spire.example.workers.dev'));
 });
 
-test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, mixed case, and uninstall', () => {
+test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, YAML, aliases, and uninstall', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-connect-'));
   try {
-    assert.equal(ALLOWED_CLIENTS.length, 8);
+    assert.equal(ALLOWED_CLIENTS.length, 13);
     const url = 'https://spire.example.workers.dev';
 
     // JSONC comment stripping + preserve existing servers + backup creation
@@ -72,14 +71,47 @@ test('connects all 8 allowed AI clients atomically with 0600 mode, .bak, JSONC, 
     uninstallClient('Goose', { configPath: gooseEmptyPath });
     assert.equal(fs.readFileSync(gooseEmptyPath, 'utf8'), 'provider: google\nextensions: {}\n');
 
-    // Remaining 6 clients write valid JSON with OAuth 2.1 URL and zero embedded secrets
-    for (const c of ['gemini', 'opencode', 'devin', 'zed', 'claude', 'copilot']) {
+    // Codex TOML merge + uninstall preserves existing [mcp_servers.other]
+    const codexPath = path.join(tmp, 'codex.toml');
+    fs.writeFileSync(codexPath, '[mcp_servers.other]\nurl = "https://other.example.com/mcp"\n');
+    connectClient('codex', url, { configPath: codexPath });
+    const cAdded = fs.readFileSync(codexPath, 'utf8');
+    assert.match(cAdded, /\[mcp_servers\.other\]/);
+    assert.match(cAdded, /\[mcp_servers\.assistwen\]/);
+    assert.ok(cAdded.includes(`${url}/mcp`));
+    uninstallClient('codex', { configPath: codexPath });
+    assert.equal(fs.readFileSync(codexPath, 'utf8'), '[mcp_servers.other]\nurl = "https://other.example.com/mcp"\n');
+    assert.match(mergeCodexToml('', `${url}/mcp`), /\[mcp_servers\.assistwen\]/);
+
+    // Remaining 10 JSON clients write valid JSON with OAuth 2.1 URL and zero embedded secrets
+    for (const c of [
+      'gemini',
+      'claude',
+      'chatgpt',
+      'copilot',
+      'grok',
+      'devin',
+      'opencode',
+      'zed',
+      'lmstudio',
+      'anythingllm',
+    ]) {
       const p = path.join(tmp, `${c}.json`);
       connectClient(c, url, { configPath: p });
       const raw = fs.readFileSync(p, 'utf8');
       assert.ok(raw.includes(`${url}/mcp`));
       assert.doesNotMatch(raw, /Bearer|apiKey|token/i);
     }
+
+    // Aliases openai -> chatgpt and xai -> grok resolve cleanly
+    const openaiAlias = connectClient('openai', url, { configPath: path.join(tmp, 'openai.json'), dryRun: true });
+    assert.equal(openaiAlias.client, 'chatgpt');
+    const xaiAlias = connectClient('xai', url, { configPath: path.join(tmp, 'xai.json'), dryRun: true });
+    assert.equal(xaiAlias.client, 'grok');
+
+    // Every one of the 13 clients has a distinct default config path
+    const paths = new Set(ALLOWED_CLIENTS.map((c) => resolveClientPath(c, { homeDir: tmp, cwd: tmp, platform: 'linux' })));
+    assert.equal(paths.size, 13);
 
     // Uninstall JSON removes only assistwen
     uninstallClient('antigravity', { configPath: antPath });
@@ -140,16 +172,29 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
   }
 });
 
-test('stripJsoncComments preserves string contents and plugin skills cite real MCP tools', () => {
+test('stripJsoncComments preserves string contents, server.json matches MCP Registry schema, and plugin skills cite real MCP tools', () => {
   const stripped = stripJsoncComments('{"a":"https://example.com//keep","msg":"[a, ]",/*c*/"b":1,}');
   const parsed = JSON.parse(stripped);
   assert.equal(parsed.a, 'https://example.com//keep');
   assert.equal(parsed.msg, '[a, ]');
   assert.match(mergeGooseYaml('', 'https://spire.example.workers.dev/mcp'), /uri: https:\/\/spire\.example\.workers\.dev\/mcp/);
 
+  const serverJson = JSON.parse(fs.readFileSync('server.json', 'utf8'));
+  assert.equal(serverJson.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
+  assert.equal(serverJson.name, 'io.github.Colorado-Startups/assistwen');
+  assert.equal(serverJson.version, '1.1.0');
+  assert.equal(serverJson.remotes[0].type, 'streamable-http');
+  assert.equal(serverJson.remotes[0].url, 'https://{mcp_host}/mcp');
+  assert.equal(serverJson.remotes[0].headers[0].name, 'Authorization');
+  assert.equal(serverJson.remotes[0].headers[0].isRequired, false);
+  assert.equal(serverJson.packages[0].registryType, 'npm');
+  assert.equal(serverJson.packages[0].identifier, '@colorado-startups/assistwen');
+  assert.equal(serverJson.packages[0].transport.type, 'stdio');
+
   const pluginJson = JSON.parse(fs.readFileSync('plugin/plugin.json', 'utf8'));
   assert.equal(pluginJson.name, 'assistwen');
   assert.equal(pluginJson.mcp.readOnlyPlusPropose, true);
+  assert.ok(pluginJson.skills.includes('SKILL.md'));
   for (const rel of pluginJson.skills) {
     const body = fs.readFileSync(path.join('plugin', rel), 'utf8');
     assert.doesNotMatch(body, /\b(search_mail|thread_context|propose_unsubscribe|propose_calendar_event)\b/);
