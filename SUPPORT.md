@@ -19,7 +19,7 @@ flowchart LR
 ```bash
 npm run typecheck
 npm test
-python3 -I tools/check_dashes.py
+node tools/check-dashes.ts
 ```
 
 Never paste real email addresses, IMAP/CalDAV passwords, OAuth tokens, or Keychain exports into any issue or discussion.

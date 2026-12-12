@@ -1,24 +1,38 @@
 {
   "name": "assistwen",
+  "mcpName": "io.github.Colorado-Startups/assistwen",
   "version": "1.1.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Local-first gamified Executive Assistant for Inbox Zero, Chrono Calendar scheduling, contacts, and drive scroll attachments. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
   "bin": {
-    "assistwen-connect": "tools/connect-ai.mjs",
-    "assistwen-mcp": "bin/assistwen-mcp.ts",
-    "assistwen-sync": "bin/assistwen-sync.ts"
+    "assistwen-connect": "dist/tools/connect-ai.js",
+    "assistwen-mcp": "dist/bin/assistwen-mcp.js",
+    "assistwen-sync": "dist/bin/assistwen-sync.js"
   },
+  "files": [
+    "dist/",
+    "coaches/",
+    "game/public/",
+    "plugin/",
+    "worker/src/",
+    "worker/wrangler.example.jsonc",
+    "LICENSE",
+    "README.md"
+  ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
-    "build": "echo \"no build step: Node runs TypeScript directly\"",
+    "build": "npm run build:hud && npm run build:bin",
+    "build:hud": "tsc -p tsconfig.game.json",
+    "build:bin": "tsc -p tsconfig.bin.json && node -e \"import('node:fs').then(f=>{f.copyFileSync('src/store/schema.sql','dist/src/store/schema.sql');for(const p of['dist/tools/connect-ai.js','dist/bin/assistwen-mcp.js','dist/bin/assistwen-sync.js'])f.chmodSync(p,0o755);})\"",
+    "prepack": "npm run build",
     "test": "node --test \"test/**/*.test.ts\"",
-    "sync": "node --experimental-strip-types bin/assistwen-sync.ts",
+    "sync": "node bin/assistwen-sync.ts",
     "typecheck": "tsc --noEmit",
     "mcp": "node bin/assistwen-mcp.ts",
-    "lint:dashes": "python3 -I tools/check_dashes.py"
+    "lint:dashes": "node tools/check-dashes.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

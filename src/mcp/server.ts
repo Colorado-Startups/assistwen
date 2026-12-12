@@ -2,15 +2,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { openDb, logAction } from '../store/db.ts';
+import { join } from 'node:path';
+import { openDb, logAction, findPackageRoot } from '../store/db.ts';
 import type { DB } from '../store/db.ts';
 import { search, senderHistory, ownerHasRepliedTo } from '../store/messages.ts';
 import { COACH_MOVES } from '../classify/types.ts';
 import { loadIdentityConfig, type IdentityConfig } from '../identity.ts';
 
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const REPO_ROOT = findPackageRoot(import.meta.url);
 const DEFAULT_COACH_FILES: Readonly<Record<string, string>> = {
   email_responder: join(REPO_ROOT, 'coaches', 'email-responder.md'),
   legal_strategist: join(REPO_ROOT, 'coaches', 'legal-strategist.md'),

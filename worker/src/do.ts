@@ -11,6 +11,7 @@ import {
   upsertScrollManifest,
 } from '../../src/store/messages.ts';
 import { handleMcpRequest } from './mcp.ts';
+import { suggestThreeSlots } from '../../src/calendar/chrono.ts';
 import {
   registerDcrClient,
   verifyPkceCodeExchange,
@@ -119,7 +120,7 @@ export class AssistwenSpire {
   issueAccessToken(scope: string, ttlSec = 3600): string {
     const rand = new Uint8Array(24);
     crypto.getRandomValues(rand);
-    const token = 'mdr_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    const token = 'ast_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
     this.sql.run(
       'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
       `oauth_token:${token}`,
@@ -302,7 +303,7 @@ export class AssistwenSpire {
       }
       const rand = new Uint8Array(18);
       crypto.getRandomValues(rand);
-      const code = 'mdc_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+      const code = 'asto_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
       this.issueAuthCode({
         code,
         clientId: registered.clientId,
@@ -420,10 +421,21 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/api/calendar' && request.method === 'GET') {
-      const events = this.sql.all(
+      const events = this.sql.all<{
+        event_uid: string;
+        title: string;
+        start_at: string;
+        end_at: string;
+        busy_status: string;
+      }>(
         'SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24',
       );
-      return json({ events });
+      const startMs = Date.now();
+      const winStart = new Date(startMs).toISOString();
+      const winEnd = new Date(startMs + 48 * 3_600_000).toISOString();
+      const busy = events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
+      const slots = suggestThreeSlots(busy, winStart, winEnd, 30);
+      return json({ events, slots });
     }
 
     if (u.pathname === '/api/scrolls' && request.method === 'GET') {

@@ -30,7 +30,7 @@ flowchart LR
 | `coaches/` | Email Responder & Legal Strategist prompt frameworks | [`coaches/email-responder.md`](coaches/email-responder.md), [`coaches/legal-strategist.md`](coaches/legal-strategist.md) |
 | `test/` | Node 26 unit, privacy, safety, and MCP test suite | [`test/privacy.test.ts`](test/privacy.test.ts), [`test/mcp.test.ts`](test/mcp.test.ts) |
 | `docs/wiki/` | Visual architecture, game, connector, and setup wiki | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
-| `tools/` | Brand and dash hygiene checks | [`tools/check_dashes.py`](tools/check_dashes.py) |
+| `tools/` | Brand and dash hygiene checks | [`tools/check-dashes.ts`](tools/check-dashes.ts) |
 | `quality/` | Quality, Speed and Consumption and Process configs | [`quality/config.json`](quality/config.json), [`quality/targets/github.json`](quality/targets/github.json) |
 
 ## Governance & Links
@@ -50,5 +50,5 @@ flowchart LR
 npm ci
 npm run typecheck
 npm test
-python3 -I tools/check_dashes.py
+node tools/check-dashes.ts
 ```

@@ -12,7 +12,7 @@ import {
   stripJsoncComments,
   uninstallClient,
   validateMcpUrl,
-} from '../tools/connect-ai.mjs';
+} from '../tools/connect-ai.ts';
 
 test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains, trailing dots, and loopback hosts', () => {
   assert.equal(validateMcpUrl('https://spire.example.workers.dev'), 'https://spire.example.workers.dev/mcp');
@@ -106,7 +106,7 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
 
     // Invoke CLI via symlink (mimics node_modules/.bin/assistwen-connect)
     const symBin = path.join(tmp, 'assistwen-connect');
-    fs.symlinkSync(path.resolve('tools/connect-ai.mjs'), symBin);
+    fs.symlinkSync(path.resolve('tools/connect-ai.ts'), symBin);
     const out = execFileSync(process.execPath, [
       symBin,
       '--client',
@@ -120,6 +120,21 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
     const rows = JSON.parse(out);
     assert.equal(rows[0].ok, true);
     assert.equal(rows[0].dryRun, true);
+
+    const distBin = path.resolve('dist/tools/connect-ai.js');
+    if (fs.existsSync(distBin)) {
+      const distOut = execFileSync(process.execPath, [
+        distBin,
+        '--client',
+        'antigravity',
+        '--url',
+        'https://spire.example.workers.dev',
+        '--config',
+        path.join(tmp, 'dist-out.json'),
+        '--dry-run',
+      ], { encoding: 'utf8' });
+      assert.equal(JSON.parse(distOut)[0].ok, true);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

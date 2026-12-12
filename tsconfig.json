@@ -23,6 +23,7 @@
   "include": [
     "src/**/*.ts",
     "bin/**/*.ts",
-    "test/**/*.ts"
+    "test/**/*.ts",
+    "tools/**/*.ts"
   ]
 }

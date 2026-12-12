@@ -66,7 +66,7 @@ export function registerDcrClient(payload: unknown): RegisteredClient {
     : 'Assistwen MCP Client';
   const rand = new Uint8Array(12);
   crypto.getRandomValues(rand);
-  const clientId = 'mcl_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+  const clientId = 'astc_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
   return { clientId, redirectUris, clientName };
 }
 

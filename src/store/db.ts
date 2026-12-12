@@ -1,12 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nodeSql } from './sql.ts';
 import type { Sql } from './sql.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DB_PATH = join(HERE, '..', '..', 'data', 'mail.db');
+
+/** Resolves the package root from either `src/...` (2 levels) or `dist/src/...` (3 levels). */
+export function findPackageRoot(fromUrl: string): string {
+  const twoUp = join(dirname(fileURLToPath(fromUrl)), '..', '..');
+  if (existsSync(join(twoUp, 'package.json'))) return twoUp;
+  const threeUp = join(twoUp, '..');
+  return existsSync(join(threeUp, 'package.json')) ? threeUp : twoUp;
+}
+
+const DB_PATH = join(findPackageRoot(import.meta.url), 'data', 'mail.db');
 
 export type DB = DatabaseSync;
 
