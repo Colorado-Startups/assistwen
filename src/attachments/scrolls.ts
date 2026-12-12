@@ -58,6 +58,12 @@ export function isIworkScroll(scroll: Pick<ScrollManifest, 'name'> & { readonly 
   return iworkKindOf(scroll) !== null;
 }
 
+const SCROLL_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'our', 'please', 'send',
+  'are', 'was', 'were', 'has', 'have', 'had', 'can', 'will', 'not', 'but', 'you',
+  'all', 'new', 'one', 'out', 'get', 'see', 'about', 'into', 'here', 'there',
+]);
+
 function tokenize(text: string): Set<string> {
   return new Set(
     text
@@ -89,7 +95,7 @@ export function rankScrollCandidates(
   return scrolls
     .map((scroll) => {
       const nameTerms = tokenize(scroll.name);
-      const matchedKeywords = [...nameTerms].filter((t) => queryTerms.has(t));
+      const matchedKeywords = [...nameTerms].filter((t) => queryTerms.has(t) && !SCROLL_STOP_WORDS.has(t));
       const modMs = Date.parse(scroll.modifiedAt);
       const ageHours = Number.isFinite(modMs) && Number.isFinite(nowMs)
         ? Math.max(0, (nowMs - modMs) / 3_600_000)

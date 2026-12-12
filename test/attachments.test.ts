@@ -188,3 +188,40 @@ test('explicit keyword match always outranks newer unrelated iWork files under 5
   assert.ok(ranked.some((r) => r.scroll.fileId === 'atlas-pptx'));
   assert.ok(ranked[0]!.score > ranked[1]!.score);
 });
+
+test('stop words in filenames do not outrank fresh iWork presentation on generic request', () => {
+  const candidates: ScrollManifest[] = [
+    ...['The Office.pdf', 'The Handbook.pdf', 'The Policy.pdf', 'The Agenda.pdf', 'The Checklist.pdf'].map((name, i) => ({
+      fileId: `old-pdf-${i}`,
+      provider: 'google' as const,
+      name,
+      mimeType: 'application/pdf',
+      sizeBytes: 300_000,
+      modifiedAt: '2026-12-03T12:00:00Z',
+      sharedExternal: false,
+    })),
+    {
+      fileId: 'fresh-atlas-key',
+      provider: 'icloud',
+      name: 'Atlas.key',
+      mimeType: 'application/vnd.apple.keynote',
+      sizeBytes: 1_100_000,
+      modifiedAt: '2026-12-10T19:50:00Z',
+      sharedExternal: false,
+    },
+  ];
+
+  const ranked = rankScrollCandidates(
+    candidates,
+    {
+      subject: 'Presentation',
+      bodyText: 'Please send the presentation',
+      nowIso: '2026-12-10T20:00:00Z',
+    },
+    5,
+  );
+
+  assert.equal(ranked.length, 5);
+  assert.equal(ranked[0]?.scroll.fileId, 'fresh-atlas-key');
+  assert.deepEqual(ranked[1]?.matchedKeywords, []);
+});
