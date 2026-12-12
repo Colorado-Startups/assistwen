@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "own_addresses": [
+    "you@example.com",
+    "alias@example.org"
+  ],
+  "vip_domains": [
+    "partner.example.com",
+    "client.example.org"
+  ],
+  "standing_replies": [
+    {
+      "id": "polite-decline",
+      "match_intent": "cold_outreach",
+      "move": "no",
+      "template": "Thanks for reaching out. We are not taking on new vendors this quarter, so I will pass."
+    },
+    {
+      "id": "schedule-slot",
+      "match_intent": "meeting_request",
+      "move": "yes",
+      "template": "Happy to meet. Pick one of the open slots on my calendar, and I will confirm."
+    }
+  ],
+  "focus_hours": {
+    "timezone": "America/Denver",
+    "blocks": [
+      {
+        "days": [
+          "Mon",
+          "Tue",
+          "Wed",
+          "Thu",
+          "Fri"
+        ],
+        "start": "08:00",
+        "end": "11:00"
+      }
+    ],
+    "max_calendar_load_percent": 70
+  }
+}

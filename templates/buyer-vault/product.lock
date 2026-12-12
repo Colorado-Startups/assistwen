@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "upstream": "Colorado-Startups/assistwen",
+  "ref": "main",
+  "version": "1.1.0",
+  "sha": "1364551c89b1fade296e4e39f133f1a931fc4d4c"
+}
