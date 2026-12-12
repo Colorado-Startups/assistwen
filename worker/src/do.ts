@@ -6,12 +6,34 @@ import { migrateSql } from '../../src/store/schema-statements.ts';
 import {
   decideApproval,
   enqueueApproval,
+  getPersonaProfile,
+  listVipContacts,
   threadKeyFor,
   upsertCalendarEvent,
+  upsertContact,
+  upsertPersonaProfile,
   upsertScrollManifest,
 } from '../../src/store/messages.ts';
 import { handleMcpRequest } from './mcp.ts';
 import { suggestThreeSlots } from '../../src/calendar/chrono.ts';
+import { assertAllowedOrigin, refreshAccessToken } from '../../src/providers/pkce.ts';
+import {
+  GOOGLE_ALLOWED_HOSTS,
+  fetchGoogleProfile,
+  getGmailMessage,
+  listGmailHistory,
+  listGmailRecentMessages,
+  listGoogleCalendarEvents,
+  listGoogleContacts,
+} from '../../src/providers/google.ts';
+import {
+  MS_ALLOWED_HOSTS,
+  fetchGraphCalendarView,
+  fetchGraphInboxDelta,
+} from '../../src/providers/microsoft.ts';
+import { addressOf, domainOf, orgDomain } from '../../src/classify/headers.ts';
+import { classifySender } from '../../src/classify/sender.ts';
+import { MAX_ACTIVE_JOKERS, MIRROR_CHARMS, computeDeckPurity } from '../../src/game/assistwen-model.ts';
 import {
   registerDcrClient,
   verifyPkceCodeExchange,
@@ -20,6 +42,11 @@ import {
 } from './auth.ts';
 
 const MAX_DCR_CLIENTS = 32;
+const MAX_BODY_CHARS = 16_384;
+const COMPACT_AGE_DAYS = 90;
+const EDGE_SYNC_MAX_MESSAGES = 20;
+const GITHUB_VAULT_ALLOWED_HOSTS = ['raw.githubusercontent.com', 'api.github.com'] as const;
+const VALID_JOKER_IDS = new Set<string>(MIRROR_CHARMS.map((c) => c.id));
 const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
 const ALLOWED_OAUTH_SCOPES = new Set(['assistwen:read', 'assistwen:propose']);
 const DEFAULT_OAUTH_SCOPE = 'assistwen:read assistwen:propose';
@@ -128,14 +155,45 @@ function renderAuthorizeHtml(params: {
   });
 }
 
+interface ProviderSyncConfig {
+  provider?: 'google' | 'microsoft';
+  accountId?: string;
+  address?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAtMs?: number;
+  clientId?: string;
+  clientSecret?: string;
+  tokenUrl?: string;
+  historyId?: string;
+  deltaLink?: string;
+  maxMessages?: number;
+}
+
+interface GitHubVaultConfig {
+  repo?: string;
+  branch?: string;
+  styleUrl?: string;
+  initiativesUrl?: string;
+  token?: string;
+}
+
 export class AssistwenSpire {
   readonly sql: Sql;
   private readonly ctx: DurableContextLike;
   private readonly wsFactory?: WebSocketPairFactory;
+  private readonly fetchFn: typeof fetch;
 
-  constructor(ctx: DurableContextLike, _env: unknown = {}, wsFactory?: WebSocketPairFactory) {
+  constructor(
+    ctx: DurableContextLike,
+    env: unknown = {},
+    wsFactory?: WebSocketPairFactory,
+    fetchFn?: typeof fetch,
+  ) {
     this.ctx = ctx;
     this.wsFactory = wsFactory;
+    const envFetch = env && typeof env === 'object' ? (env as { fetchFn?: typeof fetch }).fetchFn : undefined;
+    this.fetchFn = fetchFn ?? envFetch ?? ((input, init) => globalThis.fetch(input, init));
     this.sql = durableSql(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       migrateSql(this.sql);
@@ -221,10 +279,37 @@ export class AssistwenSpire {
     return { valid: true, scope: parsed.scope?.trim() || 'assistwen:read' };
   }
 
+  private readMetaJson<T>(key: string): T | null {
+    const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeMetaJson(key: string, value: unknown): void {
+    this.sql.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+      key,
+      JSON.stringify(value),
+    );
+  }
+
+  private compactOldMessages(nowMs = Date.now()): void {
+    const cutoffIso = new Date(nowMs - COMPACT_AGE_DAYS * 86_400_000).toISOString();
+    this.sql.run(
+      'UPDATE messages SET body_text = substr(body_text, 1, 500) WHERE date < ? AND length(body_text) > 500',
+      cutoffIso,
+    );
+  }
+
   private applySyncBatch(payload: Record<string, unknown>): {
     readonly syncedMessages: number;
     readonly syncedEvents: number;
     readonly syncedScrolls: number;
+    readonly syncedContacts: number;
   } {
     const accountId = typeof payload['accountId'] === 'string' && payload['accountId'] ? payload['accountId'] : 'primary';
     const address = typeof payload['address'] === 'string' ? payload['address'] : 'owner@example.com';
@@ -233,6 +318,7 @@ export class AssistwenSpire {
     let syncedMessages = 0;
     let syncedEvents = 0;
     let syncedScrolls = 0;
+    let syncedContacts = 0;
 
     this.sql.transaction(() => {
       this.sql.run(
@@ -255,6 +341,10 @@ export class AssistwenSpire {
           const threadKey = threadKeyFor(
             typeof m['threadKey'] === 'string' && m['threadKey'].trim() ? m['threadKey'] : subject,
           );
+          const rawBody = typeof m['bodyText'] === 'string' ? m['bodyText'] : null;
+          const bodyText = rawBody !== null && rawBody.length > MAX_BODY_CHARS
+            ? rawBody.slice(0, MAX_BODY_CHARS)
+            : rawBody;
           this.sql.run(
             `INSERT INTO messages (
               account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder,
@@ -272,7 +362,7 @@ export class AssistwenSpire {
             typeof m['date'] === 'string' ? normalizeUtcIso(m['date']) : new Date().toISOString(),
             String(m['folder'] ?? 'INBOX'),
             m['isFromOwner'] ? 1 : 0,
-            typeof m['bodyText'] === 'string' ? m['bodyText'] : null,
+            bodyText,
             JSON.stringify(Array.isArray(m['attachmentNames']) ? m['attachmentNames'] : []),
             typeof m['senderClass'] === 'string' ? m['senderClass'] : null,
           );
@@ -293,6 +383,7 @@ export class AssistwenSpire {
             startAt: normalizeUtcIso(String(ev['startAt'])),
             endAt: normalizeUtcIso(String(ev['endAt'])),
             tz: typeof ev['tz'] === 'string' ? ev['tz'] : 'UTC',
+            ...(typeof ev['busyStatus'] === 'string' ? { busyStatus: ev['busyStatus'] } : {}),
           });
           syncedEvents += 1;
         }
@@ -316,9 +407,269 @@ export class AssistwenSpire {
           syncedScrolls += 1;
         }
       }
+
+      if (Array.isArray(payload['contacts'])) {
+        for (const raw of payload['contacts']) {
+          if (!raw || typeof raw !== 'object') continue;
+          const c = raw as Record<string, unknown>;
+          const email = typeof c['email'] === 'string' ? c['email'].trim().toLowerCase() : '';
+          if (!email || !email.includes('@')) continue;
+          const explicitDomain = typeof c['orgDomain'] === 'string' ? c['orgDomain'].trim().toLowerCase() : '';
+          upsertContact(this.sql, {
+            email,
+            name: typeof c['name'] === 'string' ? c['name'] : null,
+            orgDomain: explicitDomain || orgDomain(domainOf(email)),
+            vipTier: typeof c['vipTier'] === 'number' ? c['vipTier'] : 1,
+            ...(typeof c['responseSlaHours'] === 'number' ? { responseSlaHours: c['responseSlaHours'] } : {}),
+            ...(typeof c['threadCount'] === 'number' ? { threadCount: c['threadCount'] } : {}),
+            ...(typeof c['lastContactAt'] === 'string' ? { lastContactAt: c['lastContactAt'] } : {}),
+            provider: typeof c['provider'] === 'string' ? c['provider'] : provider,
+            ...(typeof c['notes'] === 'string' ? { notes: c['notes'] } : {}),
+          });
+          syncedContacts += 1;
+        }
+      }
+
+      this.compactOldMessages();
     });
 
-    return { syncedMessages, syncedEvents, syncedScrolls };
+    return { syncedMessages, syncedEvents, syncedScrolls, syncedContacts };
+  }
+
+  private async fetchVaultFile(url: string, token?: string): Promise<{ readonly status: number; readonly text: string | null }> {
+    assertAllowedOrigin(url, GITHUB_VAULT_ALLOWED_HOSTS);
+    const headers: Record<string, string> = { 'user-agent': 'assistwen-spire' };
+    if (token?.trim()) {
+      headers['authorization'] = `Bearer ${token.trim()}`;
+    }
+    const res = await this.fetchFn(url, { headers });
+    if (res.status === 404) return { status: 404, text: null };
+    if (!res.ok) throw new Error(`GitHub Vault fetch failed (HTTP ${res.status})`);
+    return { status: res.status, text: await res.text() };
+  }
+
+  private async syncGitHubVaultPersona(): Promise<boolean> {
+    const cfg = this.readMetaJson<GitHubVaultConfig>('github_vault_config');
+    if (!cfg) return false;
+    const branch = cfg.branch?.trim() || 'main';
+    const cleanRepo = cfg.repo?.trim().replace(/^\/+|\/+$/g, '');
+    const styleUrl = cfg.styleUrl?.trim()
+      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/STYLE.md` : '');
+    const fallbackStyleUrl = !cfg.styleUrl?.trim() && cleanRepo
+      ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/style.md`
+      : '';
+    const initiativesUrl = cfg.initiativesUrl?.trim()
+      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/initiatives.md` : '');
+
+    if (!styleUrl && !initiativesUrl) return false;
+
+    let styleMd: string | undefined;
+    let initiativesMd: string | undefined;
+
+    if (styleUrl) {
+      const first = await this.fetchVaultFile(styleUrl, cfg.token);
+      if (first.text !== null) {
+        styleMd = first.text;
+      } else if (fallbackStyleUrl) {
+        const second = await this.fetchVaultFile(fallbackStyleUrl, cfg.token);
+        if (second.text !== null) styleMd = second.text;
+      }
+    }
+    if (initiativesUrl) {
+      const initRes = await this.fetchVaultFile(initiativesUrl, cfg.token);
+      if (initRes.text !== null) initiativesMd = initRes.text;
+    }
+
+    if (styleMd === undefined && initiativesMd === undefined) return false;
+    upsertPersonaProfile(this.sql, {
+      ...(styleMd !== undefined ? { styleMd } : {}),
+      ...(initiativesMd !== undefined ? { initiativesMd } : {}),
+    });
+    return true;
+  }
+
+  private async runEdgeSync(): Promise<Record<string, unknown>> {
+    this.compactOldMessages();
+    const personaSynced = await this.syncGitHubVaultPersona();
+    const cfg = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
+    if (!cfg || (!cfg.accessToken?.trim() && !cfg.refreshToken?.trim())) {
+      return {
+        ok: true,
+        syncedMessages: 0,
+        skipped: 'no-provider-token',
+        ...(personaSynced ? { personaSynced: true } : {}),
+      };
+    }
+
+    const provider = cfg.provider === 'microsoft' ? 'microsoft' : 'google';
+    let bearer = cfg.accessToken?.trim() ?? '';
+    const needsRefresh = Boolean(
+      cfg.refreshToken?.trim() &&
+      cfg.clientId?.trim() &&
+      (!bearer || (typeof cfg.expiresAtMs === 'number' && Date.now() >= cfg.expiresAtMs - 60_000)),
+    );
+    if (needsRefresh) {
+      const refreshed = await refreshAccessToken(this.fetchFn, {
+        tokenUrl:
+          cfg.tokenUrl?.trim() ||
+          (provider === 'microsoft'
+            ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
+            : 'https://oauth2.googleapis.com/token'),
+        allowedHosts: provider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS,
+        clientId: cfg.clientId!.trim(),
+        ...(cfg.clientSecret ? { clientSecret: cfg.clientSecret } : {}),
+        refreshToken: cfg.refreshToken!.trim(),
+      });
+      bearer = refreshed.accessToken;
+      cfg.accessToken = refreshed.accessToken;
+      cfg.expiresAtMs = Date.now() + refreshed.expiresIn * 1000;
+      if (refreshed.refreshToken) cfg.refreshToken = refreshed.refreshToken;
+      this.writeMetaJson('provider_sync_config', cfg);
+    }
+
+    if (!bearer) {
+      return {
+        ok: true,
+        syncedMessages: 0,
+        skipped: 'no-provider-token',
+        ...(personaSynced ? { personaSynced: true } : {}),
+      };
+    }
+
+    const maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(cfg.maxMessages ?? EDGE_SYNC_MAX_MESSAGES)));
+    const accountId = cfg.accountId?.trim() || 'primary';
+    let address = cfg.address?.trim().toLowerCase() || 'owner@example.com';
+    const nowIso = new Date().toISOString();
+    const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
+
+    if (provider === 'microsoft') {
+      const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink);
+      if (delta.deltaLink) {
+        cfg.deltaLink = delta.deltaLink;
+        this.writeMetaJson('provider_sync_config', cfg);
+      }
+      const messages = delta.messages.slice(0, maxMessages).map((m) => ({
+        messageId: m.id,
+        threadKey: m.conversationId || m.subject,
+        fromAddr: m.fromAddr,
+        toAddrs: m.toAddrs,
+        subject: m.subject,
+        date: m.receivedDateTime,
+        folder: 'INBOX',
+        isFromOwner: address ? m.fromAddr.toLowerCase() === address : false,
+        bodyText: m.bodyPreview,
+      }));
+      let events: Array<Record<string, unknown>> = [];
+      try {
+        const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
+        events = cal.slice(0, 20).map((ev) => ({
+          eventUid: ev.uid,
+          provider: 'microsoft',
+          title: ev.subject,
+          startAt: ev.startAt,
+          endAt: ev.endAt,
+          tz: ev.tz,
+          busyStatus: ev.busyStatus,
+        }));
+      } catch (err) {
+        if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
+      }
+      const batch = this.applySyncBatch({ accountId, address, provider: 'microsoft', messages, events });
+      return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
+    }
+
+    let rawMessages = [];
+    if (cfg.historyId?.trim()) {
+      try {
+        const hist = await listGmailHistory(this.fetchFn, bearer, cfg.historyId.trim());
+        for (const id of hist.messageIds.slice(0, maxMessages)) {
+          rawMessages.push(await getGmailMessage(this.fetchFn, bearer, id));
+        }
+        cfg.historyId = hist.nextHistoryId;
+        this.writeMetaJson('provider_sync_config', cfg);
+      } catch (err) {
+        if (!/HTTP 404/.test((err as Error).message)) throw err;
+        rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
+      }
+    } else {
+      rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
+      try {
+        const profile = await fetchGoogleProfile(this.fetchFn, bearer);
+        if (!cfg.address && profile.emailAddress) {
+          address = profile.emailAddress;
+          cfg.address = profile.emailAddress;
+        }
+        if (profile.historyId) cfg.historyId = profile.historyId;
+        this.writeMetaJson('provider_sync_config', cfg);
+      } catch (err) {
+        if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
+      }
+    }
+
+    const ownerAddrs = address ? [address] : [];
+    const messages = rawMessages.slice(0, maxMessages).map((m) => {
+      const cleanFrom = addressOf(m.fromAddr);
+      const isFromOwner = ownerAddrs.includes(cleanFrom);
+      const headersMap: Record<string, string> = {
+        to: m.toAddrs.join(', '),
+        ...(m.listUnsubscribe ? { 'list-unsubscribe': m.listUnsubscribe } : {}),
+        ...(m.listUnsubscribePost ? { 'list-unsubscribe-post': m.listUnsubscribePost } : {}),
+        ...(m.listId ? { 'list-id': m.listId } : {}),
+      };
+      const senderClass = classifySender({
+        headers: headersMap,
+        subject: m.subject,
+        fromAddr: cleanFrom,
+        ownAddresses: ownerAddrs,
+      });
+      return {
+        messageId: m.id,
+        threadKey: m.subject || m.threadId,
+        fromAddr: cleanFrom || m.fromAddr,
+        toAddrs: m.toAddrs,
+        subject: m.subject,
+        date: m.date,
+        folder: 'INBOX',
+        isFromOwner,
+        bodyText: m.bodyText,
+        attachmentNames: m.attachmentNames,
+        senderClass,
+      };
+    });
+
+    let events: Array<Record<string, unknown>> = [];
+    try {
+      const calEvents = await listGoogleCalendarEvents(this.fetchFn, bearer, nowIso, weekAheadIso, { maxResults: 20 });
+      events = calEvents.map((ev) => ({
+        eventUid: ev.eventUid,
+        provider: 'google',
+        title: ev.title,
+        startAt: ev.startAt,
+        endAt: ev.endAt,
+        tz: ev.tz,
+        busyStatus: ev.busyStatus,
+      }));
+    } catch (err) {
+      if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
+    }
+
+    let contacts: Array<Record<string, unknown>> = [];
+    try {
+      const googleContacts = await listGoogleContacts(this.fetchFn, bearer, 20);
+      contacts = googleContacts.map((c) => ({
+        email: c.email,
+        name: c.name,
+        orgDomain: c.orgDomain,
+        vipTier: c.vipTier,
+        provider: 'google',
+        ...(c.notes ? { notes: c.notes } : {}),
+      }));
+    } catch (err) {
+      if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
+    }
+
+    const batch = this.applySyncBatch({ accountId, address, provider: 'google', messages, events, contacts });
+    return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -547,6 +898,10 @@ export class AssistwenSpire {
       return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
     }
 
+    if (u.pathname === '/internal/cron-sync' && request.method === 'POST') {
+      return json(await this.runEdgeSync());
+    }
+
     if (u.pathname === '/link/sync' && request.method === 'POST') {
       const payload = (await request.json()) as Record<string, unknown>;
       return json({ ok: true, ...this.applySyncBatch(payload) });
@@ -586,6 +941,13 @@ export class AssistwenSpire {
     if (u.pathname.startsWith('/api/') && request.method === 'GET') {
       const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
       if (!scopes.has('assistwen:read')) {
+        return json({ error: 'insufficient_scope' }, 403);
+      }
+    }
+
+    if (u.pathname.startsWith('/api/') && request.method === 'POST') {
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      if (!scopes.has('assistwen:propose')) {
         return json({ error: 'insufficient_scope' }, 403);
       }
     }
@@ -632,6 +994,195 @@ export class AssistwenSpire {
         'SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue ORDER BY created_at DESC LIMIT 20',
       );
       return json({ queue });
+    }
+
+    if (u.pathname === '/api/contacts' && request.method === 'GET') {
+      const minVipRaw = u.searchParams.get('minVip');
+      const limitRaw = u.searchParams.get('limit');
+      const minVip = minVipRaw !== null && Number.isFinite(Number(minVipRaw))
+        ? Math.max(0, Math.trunc(Number(minVipRaw)))
+        : 0;
+      const limit = limitRaw !== null && Number.isFinite(Number(limitRaw))
+        ? Math.min(100, Math.max(1, Math.trunc(Number(limitRaw))))
+        : 50;
+      return json({ contacts: listVipContacts(this.sql, minVip, limit) });
+    }
+
+    if (u.pathname === '/api/persona' && request.method === 'GET') {
+      const persona = getPersonaProfile(this.sql) ?? {
+        id: 1 as const,
+        initiativesMd: '',
+        styleMd: '',
+        standingReplies: {},
+        styleAttunementPct: 80,
+        activeJokers: ['dawn_shield'],
+        restDays: [],
+        updatedAt: new Date(0).toISOString(),
+      };
+      return json({ persona });
+    }
+
+    if (u.pathname === '/api/persona' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: 'invalid_json' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'invalid_persona' }, 400);
+      }
+      const b = body as Record<string, unknown>;
+      const input: {
+        initiativesMd?: string;
+        styleMd?: string;
+        standingReplies?: Record<string, string>;
+        styleAttunementPct?: number;
+        activeJokers?: string[];
+        restDays?: string[];
+      } = {};
+      if (b['initiativesMd'] !== undefined) {
+        if (typeof b['initiativesMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
+        input.initiativesMd = b['initiativesMd'];
+      }
+      if (b['styleMd'] !== undefined) {
+        if (typeof b['styleMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
+        input.styleMd = b['styleMd'];
+      }
+      if (b['styleAttunementPct'] !== undefined) {
+        if (typeof b['styleAttunementPct'] !== 'number' || !Number.isFinite(b['styleAttunementPct'])) {
+          return json({ error: 'invalid_persona' }, 400);
+        }
+        input.styleAttunementPct = b['styleAttunementPct'];
+      }
+      if (b['standingReplies'] !== undefined) {
+        if (!b['standingReplies'] || typeof b['standingReplies'] !== 'object' || Array.isArray(b['standingReplies'])) {
+          return json({ error: 'invalid_persona' }, 400);
+        }
+        const cleaned: Record<string, string> = {};
+        for (const [k, v] of Object.entries(b['standingReplies'] as Record<string, unknown>)) {
+          if (typeof v !== 'string') return json({ error: 'invalid_persona' }, 400);
+          cleaned[k] = v;
+        }
+        input.standingReplies = cleaned;
+      }
+      if (b['activeJokers'] !== undefined) {
+        if (!Array.isArray(b['activeJokers'])) return json({ error: 'invalid_jokers' }, 400);
+        const jokers: string[] = [];
+        for (const j of b['activeJokers']) {
+          if (typeof j !== 'string' || !VALID_JOKER_IDS.has(j)) return json({ error: 'invalid_jokers' }, 400);
+          if (!jokers.includes(j)) jokers.push(j);
+          if (jokers.length >= MAX_ACTIVE_JOKERS) break;
+        }
+        input.activeJokers = jokers;
+      }
+      if (b['restDays'] !== undefined) {
+        if (!Array.isArray(b['restDays'])) return json({ error: 'invalid_rest_days' }, 400);
+        const days: string[] = [];
+        for (const d of b['restDays']) {
+          if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.trim())) {
+            return json({ error: 'invalid_rest_days' }, 400);
+          }
+          const clean = d.trim();
+          if (!days.includes(clean)) days.push(clean);
+        }
+        input.restDays = days.sort();
+      }
+      upsertPersonaProfile(this.sql, input);
+      return json({ ok: true, persona: getPersonaProfile(this.sql) });
+    }
+
+    if (u.pathname === '/api/deck-purity' && request.method === 'GET') {
+      const row = this.sql.all<{
+        total_count: number;
+        human_count: number | null;
+        newsletter_count: number | null;
+        automated_count: number | null;
+      }>(
+        `SELECT
+           COUNT(*) AS total_count,
+           SUM(CASE WHEN sender_class = 'personal' THEN 1 ELSE 0 END) AS human_count,
+           SUM(CASE WHEN sender_class IN ('marketing', 'list') THEN 1 ELSE 0 END) AS newsletter_count,
+           SUM(CASE WHEN sender_class IN ('transactional', 'notification', 'security') THEN 1 ELSE 0 END) AS automated_count
+         FROM messages`,
+      )[0];
+      const totalCount = row?.total_count ?? 0;
+      const humanCount = row?.human_count ?? 0;
+      const newsletterCount = row?.newsletter_count ?? 0;
+      const automatedCount = row?.automated_count ?? 0;
+      const deckPurityPct = computeDeckPurity(humanCount, totalCount);
+      return json({ deckPurityPct, humanCount, newsletterCount, automatedCount, totalCount });
+    }
+
+    if (u.pathname === '/api/sync-now' && request.method === 'POST') {
+      return json(await this.runEdgeSync());
+    }
+
+    if (u.pathname === '/api/jokers' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: 'invalid_json' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'invalid_jokers' }, 400);
+      }
+      const b = body as Record<string, unknown>;
+      const rawList = b['jokers'] ?? b['activeJokers'];
+      if (!Array.isArray(rawList)) {
+        return json({ error: 'invalid_jokers' }, 400);
+      }
+      const activeJokers: string[] = [];
+      for (const item of rawList) {
+        if (typeof item !== 'string' || !VALID_JOKER_IDS.has(item)) {
+          return json({ error: 'invalid_jokers' }, 400);
+        }
+        if (!activeJokers.includes(item)) activeJokers.push(item);
+        if (activeJokers.length >= MAX_ACTIVE_JOKERS) break;
+      }
+      upsertPersonaProfile(this.sql, { activeJokers });
+      this.writeMetaJson('active_jokers', activeJokers);
+      return json({ ok: true, activeJokers });
+    }
+
+    if (u.pathname === '/api/rest-day' && request.method === 'POST') {
+      let body: unknown = {};
+      const rawText = await request.text();
+      if (rawText.trim()) {
+        try {
+          body = JSON.parse(rawText);
+        } catch {
+          return json({ error: 'invalid_json' }, 400);
+        }
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'invalid_rest_day' }, 400);
+      }
+      const b = body as Record<string, unknown>;
+      const rawDate = typeof b['date'] === 'string'
+        ? b['date']
+        : typeof b['isoDate'] === 'string'
+          ? b['isoDate']
+          : new Date().toISOString().slice(0, 10);
+      const day = rawDate.trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        return json({ error: 'invalid_rest_day' }, 400);
+      }
+      const action = b['action'];
+      const current = getPersonaProfile(this.sql)?.restDays ?? [];
+      const exists = current.includes(day);
+      let restDays: string[];
+      if (action === 'add') {
+        restDays = exists ? [...current] : [...current, day].sort();
+      } else if (action === 'remove') {
+        restDays = current.filter((d) => d !== day);
+      } else {
+        restDays = exists ? current.filter((d) => d !== day) : [...current, day].sort();
+      }
+      upsertPersonaProfile(this.sql, { restDays });
+      this.writeMetaJson('rest_days', restDays);
+      return json({ ok: true, date: day, restDays });
     }
 
     if (u.pathname === '/api/triage' && request.method === 'POST') {

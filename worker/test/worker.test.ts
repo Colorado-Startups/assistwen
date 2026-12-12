@@ -682,3 +682,366 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   assert.equal(appApi.status, 200);
   assert.ok(((await appApi.json()) as { queue: unknown[] }).queue.length >= 2);
 });
+
+async function issueScopedToken(
+  env: ReturnType<typeof makeEnv>,
+  scope: string,
+): Promise<string> {
+  const reg = await worker.fetch(
+    new Request('https://spire.example.com/register', {
+      method: 'POST',
+      body: JSON.stringify({ redirect_uris: ['http://127.0.0.1:4556/cb'], client_name: 'S7 Scope Client' }),
+    }),
+    env,
+  );
+  const { client_id: clientId } = (await reg.json()) as { client_id: string };
+  const verifier = 's7_verifier_abcdefghijklmnopqrstuvwxyz_0123456789';
+  const challenge = await computePkceChallenge(verifier);
+  const authRes = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        clientId,
+        redirectUri: 'http://127.0.0.1:4556/cb',
+        codeChallenge: challenge,
+        scope,
+      }),
+    }),
+    env,
+  );
+  const { code } = (await authRes.json()) as { code: string };
+  const tokRes = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: clientId,
+        redirect_uri: 'http://127.0.0.1:4556/cb',
+        code_verifier: verifier,
+      }).toString(),
+    }),
+    env,
+  );
+  const { access_token } = (await tokRes.json()) as { access_token: string };
+  return access_token;
+}
+
+test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync-now, contacts, persona, deck-purity, jokers, rest-day, and scopes', async () => {
+  const ctx = createMemoryDurableContext();
+  const calls: string[] = [];
+  const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
+  const mockFetch = (async (input: string | URL | Request) => {
+    const u = String(input);
+    calls.push(u);
+    if (u === 'https://oauth2.googleapis.com/token') {
+      return new Response(JSON.stringify({ access_token: 'refreshed-g-tok', expires_in: 3600 }));
+    }
+    if (u.endsWith('/users/me/profile')) {
+      return new Response(JSON.stringify({ emailAddress: 'owner@example.com', historyId: '5001' }));
+    }
+    if (u.includes('/users/me/messages?')) {
+      return new Response(JSON.stringify({ messages: [{ id: 'edge-m1' }, { id: 'edge-m2' }] }));
+    }
+    if (u.endsWith('/users/me/messages/edge-m1?format=full')) {
+      return new Response(
+        JSON.stringify({
+          id: 'edge-m1',
+          threadId: 'th-edge-1',
+          snippet: 'Personal note',
+          payload: {
+            headers: [
+              { name: 'From', value: 'vip@partner.example.org' },
+              { name: 'To', value: 'owner@example.com' },
+              { name: 'Subject', value: 'Q1 Launch' },
+              { name: 'Date', value: '2026-12-11T12:00:00Z' },
+            ],
+            body: { data: b64u('A'.repeat(20_000)) },
+            mimeType: 'text/plain',
+          },
+        }),
+      );
+    }
+    if (u.endsWith('/users/me/messages/edge-m2?format=full')) {
+      return new Response(
+        JSON.stringify({
+          id: 'edge-m2',
+          threadId: 'th-edge-2',
+          snippet: 'Newsletter',
+          payload: {
+            headers: [
+              { name: 'From', value: 'digest@news.example.org' },
+              { name: 'To', value: 'owner@example.com' },
+              { name: 'Subject', value: 'Weekly Roundup' },
+              { name: 'Date', value: '2026-12-11T08:00:00Z' },
+              { name: 'List-Unsubscribe', value: '<https://news.example.org/unsub>' },
+            ],
+          },
+        }),
+      );
+    }
+    if (u.includes('/calendar/v3/calendars/primary/events?')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'edge-ev-1',
+              summary: 'Founder Sync',
+              start: { dateTime: '2026-12-12T17:00:00Z', timeZone: 'UTC' },
+              end: { dateTime: '2026-12-12T17:30:00Z', timeZone: 'UTC' },
+            },
+          ],
+        }),
+      );
+    }
+    if (u.includes('people.googleapis.com/v1/people/me/connections')) {
+      return new Response(
+        JSON.stringify({
+          connections: [
+            {
+              names: [{ displayName: 'Partner Lead' }],
+              emailAddresses: [{ value: 'vip@partner.example.org', metadata: { primary: true } }],
+              organizations: [{ domain: 'partner.example.org' }],
+              memberships: [{ contactGroupMembership: { contactGroupId: 'starred' } }],
+            },
+          ],
+        }),
+      );
+    }
+    if (u.endsWith('/STYLE.md')) {
+      return new Response('Concise, warm, and direct.');
+    }
+    if (u.endsWith('/initiatives.md')) {
+      return new Response('- Ship S7 edge sync');
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const spire = new AssistwenSpire(ctx, {}, undefined, mockFetch);
+  const env = makeEnv(spire);
+
+  // 1. Scheduled cron-sync without provider token skips gracefully without failing
+  await worker.scheduled({}, env);
+  const skipRes = await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+  assert.equal(skipRes.status, 200);
+  assert.deepEqual(await skipRes.json(), { ok: true, syncedMessages: 0, skipped: 'no-provider-token' });
+
+  // 2. Seed an old (>90 days) message with 1200 chars and a recent >16 KB message via /link/sync
+  const ts = String(Math.floor(Date.now() / 1000));
+  const oldDate = new Date(Date.now() - 120 * 86_400_000).toISOString();
+  const recentDate = new Date().toISOString();
+  const compactBatch = JSON.stringify({
+    accountId: 'primary',
+    address: 'owner@example.com',
+    provider: 'google',
+    messages: [
+      {
+        messageId: '<old-msg@example.org>',
+        fromAddr: 'vip@partner.example.org',
+        toAddrs: ['owner@example.com'],
+        subject: 'Old Thread',
+        date: oldDate,
+        folder: 'INBOX',
+        bodyText: 'O'.repeat(1200),
+        senderClass: 'personal',
+      },
+      {
+        messageId: '<huge-recent@example.org>',
+        fromAddr: 'vip@partner.example.org',
+        toAddrs: ['owner@example.com'],
+        subject: 'Huge Recent',
+        date: recentDate,
+        folder: 'INBOX',
+        bodyText: 'R'.repeat(20_000),
+        senderClass: 'personal',
+      },
+    ],
+  });
+  const syncRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, compactBatch) },
+      body: compactBatch,
+    }),
+    env,
+  );
+  assert.equal(syncRes.status, 200);
+
+  const oldRow = spire.sql.all<{ len: number }>(
+    "SELECT length(body_text) AS len FROM messages WHERE message_id = '<old-msg@example.org>'",
+  )[0]!;
+  assert.equal(oldRow.len, 500);
+  const recentRow = spire.sql.all<{ len: number }>(
+    "SELECT length(body_text) AS len FROM messages WHERE message_id = '<huge-recent@example.org>'",
+  )[0]!;
+  assert.equal(recentRow.len, 16_384);
+
+  // 3. Configure provider_sync_config + github_vault_config in meta and test OAuth scope enforcement + sync-now
+  spire.sql.run(
+    'INSERT INTO meta (key, value) VALUES (?, ?)',
+    'provider_sync_config',
+    JSON.stringify({
+      provider: 'google',
+      accountId: 'g-edge',
+      address: 'owner@example.com',
+      accessToken: 'stale-tok',
+      refreshToken: 'ref-tok',
+      expiresAtMs: Date.now() - 10_000,
+      clientId: 'g-client-1',
+    }),
+  );
+  spire.sql.run(
+    'INSERT INTO meta (key, value) VALUES (?, ?)',
+    'github_vault_config',
+    JSON.stringify({ repo: 'owner-org/assistwen-vault', branch: 'main' }),
+  );
+
+  const readToken = await issueScopedToken(env, 'assistwen:read');
+  const proposeToken = await issueScopedToken(env, 'assistwen:propose');
+  const fullToken = await issueScopedToken(env, 'assistwen:read assistwen:propose');
+
+  // Scope checks: read-only blocked from POST /api/*, propose-only blocked from GET /api/*
+  assert.equal(
+    (await worker.fetch(new Request('https://spire.example.com/api/sync-now', { method: 'POST', headers: { authorization: `Bearer ${readToken}` } }), env)).status,
+    403,
+  );
+  assert.equal(
+    (await worker.fetch(new Request('https://spire.example.com/api/contacts', { headers: { authorization: `Bearer ${proposeToken}` } }), env)).status,
+    403,
+  );
+  assert.equal(
+    (await worker.fetch(new Request('https://spire.example.com/api/persona', { headers: { authorization: `Bearer ${proposeToken}` } }), env)).status,
+    403,
+  );
+  assert.equal(
+    (await worker.fetch(new Request('https://spire.example.com/api/deck-purity', { headers: { authorization: `Bearer ${proposeToken}` } }), env)).status,
+    403,
+  );
+  assert.equal(
+    (await worker.fetch(new Request('https://spire.example.com/api/jokers', { method: 'POST', headers: { authorization: `Bearer ${readToken}` }, body: JSON.stringify({ jokers: ['dawn_shield'] }) }), env)).status,
+    403,
+  );
+
+  // Trigger authenticated POST /api/sync-now
+  const syncNowRes = await worker.fetch(
+    new Request('https://spire.example.com/api/sync-now', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fullToken}` },
+    }),
+    env,
+  );
+  assert.equal(syncNowRes.status, 200);
+  const syncNowJson = (await syncNowRes.json()) as {
+    ok: boolean;
+    syncedMessages: number;
+    syncedEvents: number;
+    syncedContacts: number;
+    personaSynced: boolean;
+  };
+  assert.equal(syncNowJson.ok, true);
+  assert.equal(syncNowJson.syncedMessages, 2);
+  assert.equal(syncNowJson.syncedEvents, 1);
+  assert.equal(syncNowJson.syncedContacts, 1);
+  assert.equal(syncNowJson.personaSynced, true);
+  assert.ok(calls.includes('https://oauth2.googleapis.com/token'));
+
+  const edgeTruncated = spire.sql.all<{ len: number }>(
+    "SELECT length(body_text) AS len FROM messages WHERE message_id = 'edge-m1'",
+  )[0]!;
+  assert.equal(edgeTruncated.len, 16_384);
+
+  // GET /api/contacts
+  const contactsRes = await worker.fetch(
+    new Request('https://spire.example.com/api/contacts', { headers: { authorization: `Bearer ${readToken}` } }),
+    env,
+  );
+  assert.equal(contactsRes.status, 200);
+  const contactsJson = (await contactsRes.json()) as { contacts: Array<{ email: string; vipTier: number }> };
+  assert.equal(contactsJson.contacts[0]?.email, 'vip@partner.example.org');
+  assert.equal(contactsJson.contacts[0]?.vipTier, 2);
+
+  // GET /api/persona & POST /api/persona
+  const personaGet = await worker.fetch(
+    new Request('https://spire.example.com/api/persona', { headers: { authorization: `Bearer ${readToken}` } }),
+    env,
+  );
+  assert.equal(personaGet.status, 200);
+  const personaData = (await personaGet.json()) as { persona: { styleMd: string; initiativesMd: string } };
+  assert.equal(personaData.persona.styleMd, 'Concise, warm, and direct.');
+  assert.equal(personaData.persona.initiativesMd, '- Ship S7 edge sync');
+
+  const personaPost = await worker.fetch(
+    new Request('https://spire.example.com/api/persona', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ styleAttunementPct: 94, standingReplies: { ack: 'Got it, thanks.' } }),
+    }),
+    env,
+  );
+  assert.equal(personaPost.status, 200);
+  const updatedPersona = (await personaPost.json()) as { persona: { styleAttunementPct: number; styleMd: string } };
+  assert.equal(updatedPersona.persona.styleAttunementPct, 94);
+  assert.equal(updatedPersona.persona.styleMd, 'Concise, warm, and direct.');
+
+  // GET /api/deck-purity: 3 personal (<old-msg>, <huge-recent>, edge-m1) + 1 marketing (edge-m2) = 75%
+  const purityRes = await worker.fetch(
+    new Request('https://spire.example.com/api/deck-purity', { headers: { authorization: `Bearer ${readToken}` } }),
+    env,
+  );
+  assert.equal(purityRes.status, 200);
+  const purityJson = (await purityRes.json()) as { deckPurityPct: number; humanCount: number; newsletterCount: number; totalCount: number };
+  assert.equal(purityJson.humanCount, 3);
+  assert.equal(purityJson.newsletterCount, 1);
+  assert.equal(purityJson.totalCount, 4);
+  assert.equal(purityJson.deckPurityPct, 75);
+
+  // POST /api/jokers + POST /api/rest-day
+  const badJoker = await worker.fetch(
+    new Request('https://spire.example.com/api/jokers', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jokers: ['not_a_joker'] }),
+    }),
+    env,
+  );
+  assert.equal(badJoker.status, 400);
+
+  const goodJoker = await worker.fetch(
+    new Request('https://spire.example.com/api/jokers', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jokers: ['dawn_shield', 'vip_beacon', 'voice_mirror', 'scroll_binder'] }),
+    }),
+    env,
+  );
+  assert.equal(goodJoker.status, 200);
+  assert.deepEqual(((await goodJoker.json()) as { activeJokers: string[] }).activeJokers, ['dawn_shield', 'vip_beacon', 'voice_mirror']);
+
+  const restAdd = await worker.fetch(
+    new Request('https://spire.example.com/api/rest-day', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-13' }),
+    }),
+    env,
+  );
+  assert.equal(restAdd.status, 200);
+  assert.deepEqual(((await restAdd.json()) as { restDays: string[] }).restDays, ['2026-12-13']);
+
+  const restToggleOff = await worker.fetch(
+    new Request('https://spire.example.com/api/rest-day', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-13' }),
+    }),
+    env,
+  );
+  assert.equal(restToggleOff.status, 200);
+  assert.deepEqual(((await restToggleOff.json()) as { restDays: string[] }).restDays, []);
+});

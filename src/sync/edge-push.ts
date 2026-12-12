@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+// RAM-only Apple/IMAP + CalDAV feeder that signs and pushes sync batches to Cloudflare AssistwenSpire (/link/sync)
+// without opening or writing any local SQLite database on disk (0 B local mail cache).
+
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import { parseHeaders, addressOf } from '../classify/headers.ts';
+import { classifySender } from '../classify/sender.ts';
+import { isOwnAddress, type IdentityConfig, type ImapAccount } from '../identity.ts';
+import {
+  assertAppleCalDavHost,
+  buildAppleBasicAuthHeader,
+  buildCalDavReportXml,
+  mapAppleImapEnvelope,
+  parseIcsEvents,
+} from '../providers/apple.ts';
+import { keychainPassword } from './keychain.ts';
+
+export const EDGE_BODY_MAX_CHARS = 16_384;
+
+export interface EdgeSyncMessage {
+  readonly messageId: string;
+  readonly threadKey?: string;
+  readonly fromAddr: string;
+  readonly toAddrs: readonly string[];
+  readonly subject: string;
+  readonly date: string;
+  readonly folder: string;
+  readonly isFromOwner: boolean;
+  readonly bodyText?: string;
+  readonly attachmentNames?: readonly string[];
+  readonly senderClass?: string;
+}
+
+export interface EdgeSyncEvent {
+  readonly eventUid: string;
+  readonly provider: 'google' | 'microsoft' | 'icloud';
+  readonly title: string;
+  readonly startAt: string;
+  readonly endAt: string;
+  readonly tz?: string;
+  readonly busyStatus?: string;
+}
+
+export interface EdgeSyncContact {
+  readonly email: string;
+  readonly name?: string | null;
+  readonly orgDomain: string;
+  readonly vipTier?: number;
+  readonly provider?: string;
+}
+
+export interface EdgeSyncBatch {
+  readonly accountId: string;
+  readonly address: string;
+  readonly provider: 'icloud' | 'google' | 'microsoft' | 'imap';
+  readonly messages: readonly EdgeSyncMessage[];
+  readonly events?: readonly EdgeSyncEvent[];
+  readonly contacts?: readonly EdgeSyncContact[];
+}
+
+export interface EdgePushResult {
+  readonly ok: boolean;
+  readonly syncedMessages: number;
+  readonly syncedEvents: number;
+  readonly syncedScrolls: number;
+  readonly syncedContacts?: number;
+}
+
+export interface SyncCliOptions {
+  readonly mode: 'local' | 'cloudflare-only';
+  readonly limit: number;
+  readonly accountId?: string;
+  readonly workerUrl?: string;
+}
+
+/** Parses `assistwen-sync` CLI flags cleanly for both local and `--mode cloudflare-only` runs. */
+export function parseSyncCliArgs(argv: readonly string[]): SyncCliOptions {
+  let mode: 'local' | 'cloudflare-only' = 'local';
+  let limit = 500;
+  let accountId: string | undefined;
+  let workerUrl: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? '';
+    if (arg === '--mode' || arg === '--mode=cloudflare-only' || arg === '--mode=local') {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (argv[++i] ?? '');
+      if (val !== 'local' && val !== 'cloudflare-only') {
+        throw new Error(`Unsupported --mode: ${val}`);
+      }
+      mode = val;
+    } else if (arg === '--limit' || arg.startsWith('--limit=')) {
+      const val = arg.includes('=') ? arg.slice('--limit='.length) : (argv[++i] ?? '');
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid --limit: ${val}`);
+      limit = Math.trunc(n);
+    } else if (arg === '--account' || arg.startsWith('--account=')) {
+      const val = arg.includes('=') ? arg.slice('--account='.length) : (argv[++i] ?? '');
+      if (!val) throw new Error('Missing value for --account');
+      accountId = val;
+    } else if (arg === '--worker-url' || arg.startsWith('--worker-url=')) {
+      const val = arg.includes('=') ? arg.slice('--worker-url='.length) : (argv[++i] ?? '');
+      if (!val) throw new Error('Missing value for --worker-url');
+      workerUrl = val;
+    }
+  }
+
+  return {
+    mode,
+    limit,
+    ...(accountId ? { accountId } : {}),
+    ...(workerUrl ? { workerUrl } : {}),
+  };
+}
+
+/** Computes lowercase hex HMAC-SHA256 signature over `<timestampSec>.<rawBody>` for `/link/sync`. */
+export async function signLinkBody(secret: string, timestampSec: string, rawBody: string): Promise<string> {
+  if (!secret) throw new Error('LINK HMAC secret is required');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${timestampSec}.${rawBody}`));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Validates the target Worker URL (HTTPS required except localhost/127.0.0.1 for local dev). */
+export function assertEdgeWorkerUrl(rawUrl: string): URL {
+  const u = new URL(rawUrl);
+  if (u.protocol === 'https:' && u.hostname) return u;
+  if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]')) {
+    return u;
+  }
+  throw new Error(`Disallowed worker URL: ${rawUrl}`);
+}
+
+/** Signs and POSTs a compacted RAM sync batch to `<workerUrl>/link/sync`. */
+export async function pushSyncBatchToEdge(params: {
+  readonly workerUrl: string;
+  readonly hmacSecret: string;
+  readonly batch: EdgeSyncBatch;
+  readonly fetchFn?: typeof fetch;
+  readonly nowMs?: number;
+}): Promise<EdgePushResult> {
+  const target = assertEdgeWorkerUrl(params.workerUrl);
+  const endpoint = `${target.origin}/link/sync`;
+  const compactedMessages = params.batch.messages.map((m) => ({
+    ...m,
+    ...(typeof m.bodyText === 'string' && m.bodyText.length > EDGE_BODY_MAX_CHARS
+      ? { bodyText: m.bodyText.slice(0, EDGE_BODY_MAX_CHARS) }
+      : {}),
+  }));
+  const rawBody = JSON.stringify({
+    ...params.batch,
+    messages: compactedMessages,
+  });
+  const ts = String(Math.floor((params.nowMs ?? Date.now()) / 1000));
+  const sig = await signLinkBody(params.hmacSecret, ts, rawBody);
+  const fetchFn = params.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
+  const res = await fetchFn(endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-assistwen-ts': ts,
+      'x-assistwen-sig': sig,
+    },
+    body: rawBody,
+  });
+  if (!res.ok) {
+    throw new Error(`Edge sync push failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as EdgePushResult;
+}
+
+/** Reads Apple/IMAP mailbox messages strictly into RAM (zero SQLite disk writes). */
+export async function fetchImapMessagesToMemory(
+  acct: ImapAccount,
+  identity: IdentityConfig,
+  opts: {
+    readonly limit?: number;
+    readonly password?: string;
+    readonly onProgress?: (mailbox: string, done: number) => void;
+  } = {},
+): Promise<EdgeSyncMessage[]> {
+  const password = opts.password ?? (await keychainPassword(acct.keychainService, acct.login));
+  const client = new ImapFlow({
+    host: acct.host,
+    port: 993,
+    secure: true,
+    auth: { user: acct.login, pass: password },
+    logger: false,
+  });
+
+  const out: EdgeSyncMessage[] = [];
+  await client.connect();
+  try {
+    for (const mailbox of acct.mailboxes) {
+      let lock;
+      try {
+        lock = await client.getMailboxLock(mailbox);
+      } catch {
+        continue;
+      }
+      try {
+        const count = typeof client.mailbox === 'object' ? client.mailbox.exists : 0;
+        if (!count) continue;
+        const limit = opts.limit ?? 500;
+        const from = Math.max(1, count - limit + 1);
+
+        for await (const msg of client.fetch(`${from}:*`, {
+          uid: true,
+          envelope: true,
+          flags: true,
+          headers: true,
+          source: true,
+        })) {
+          const raw = msg.headers?.toString() ?? '';
+          const h = parseHeaders(raw);
+          const messageId = (h['message-id'] ?? `<uid-${msg.uid}@${acct.id}>`).trim();
+          const fromAddr = addressOf(h['from']);
+          const subject = msg.envelope?.subject ?? h['subject'] ?? '';
+          const isFromOwner = isOwnAddress(fromAddr, identity);
+
+          let bodyText = '';
+          let attachmentNames: string[] = [];
+          if (msg.source) {
+            const parsed = await simpleParser(msg.source, { skipHtmlToText: false });
+            bodyText = (parsed.text ?? '').slice(0, EDGE_BODY_MAX_CHARS);
+            attachmentNames = (parsed.attachments ?? [])
+              .map((a) => a.filename ?? 'unnamed')
+              .slice(0, 50);
+          }
+
+          const senderClass = classifySender({
+            headers: h,
+            subject,
+            fromAddr,
+            ownAddresses: identity.ownAddresses,
+          });
+          const mapped = mapAppleImapEnvelope({
+            accountId: acct.id,
+            messageId,
+            fromAddr,
+            toAddrs: (msg.envelope?.to ?? []).map((a) => a.address ?? '').filter(Boolean),
+            subject,
+            dateIso: (msg.envelope?.date instanceof Date ? msg.envelope.date : new Date()).toISOString(),
+            folder: mailbox,
+            bodyText,
+            attachmentNames,
+          });
+          out.push({
+            messageId: mapped.messageId,
+            fromAddr: mapped.fromAddr,
+            toAddrs: mapped.toAddrs,
+            subject: mapped.subject,
+            date: mapped.date,
+            folder: mapped.folder,
+            isFromOwner,
+            bodyText: mapped.bodyText,
+            attachmentNames: mapped.attachmentNames,
+            senderClass,
+          });
+          if (out.length % 50 === 0) opts.onProgress?.(mailbox, out.length);
+        }
+      } finally {
+        lock.release();
+      }
+    }
+  } finally {
+    await client.logout().catch(() => client.close());
+  }
+  return out;
+}
+
+function unescapeXmlText(raw: string): string {
+  return raw
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** Queries an iCloud CalDAV calendar over HTTPS and parses VEVENTs into RAM. */
+export async function fetchAppleCalDavEventsToMemory(params: {
+  readonly calDavUrl: string;
+  readonly appleId: string;
+  readonly appPassword: string;
+  readonly startIso: string;
+  readonly endIso: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<EdgeSyncEvent[]> {
+  assertAppleCalDavHost(params.calDavUrl);
+  const auth = buildAppleBasicAuthHeader(params.appleId, params.appPassword);
+  const xmlBody = buildCalDavReportXml(params.startIso, params.endIso);
+  const fetchFn = params.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
+  const res = await fetchFn(params.calDavUrl, {
+    method: 'REPORT',
+    headers: {
+      authorization: auth,
+      depth: '1',
+      'content-type': 'application/xml; charset=utf-8',
+    },
+    body: xmlBody,
+  });
+  if (!res.ok) {
+    throw new Error(`Apple CalDAV REPORT failed (HTTP ${res.status})`);
+  }
+  const xml = await res.text();
+  const blocks = [...xml.matchAll(/<(?:\w+:)?calendar-data[^>]*>([\s\S]*?)<\/(?:\w+:)?calendar-data>/gi)];
+  const events: EdgeSyncEvent[] = [];
+  for (const block of blocks) {
+    const ics = unescapeXmlText(block[1] ?? '');
+    for (const ev of parseIcsEvents(ics)) {
+      events.push({
+        eventUid: ev.uid,
+        provider: 'icloud',
+        title: ev.summary,
+        startAt: ev.startAt,
+        endAt: ev.endAt,
+        tz: ev.tz,
+        busyStatus: ev.busyStatus,
+      });
+    }
+  }
+  return events;
+}
+
+export interface CloudflareOnlySyncOptions {
+  readonly accounts: readonly ImapAccount[];
+  readonly identity: IdentityConfig;
+  readonly workerUrl: string;
+  readonly hmacSecret: string;
+  readonly limit?: number;
+  readonly fetchFn?: typeof fetch;
+  readonly readImapMessages?: (acct: ImapAccount, identity: IdentityConfig, limit: number) => Promise<EdgeSyncMessage[]>;
+  readonly readCalendarEvents?: (acct: ImapAccount) => Promise<EdgeSyncEvent[]>;
+  readonly readContacts?: (acct: ImapAccount) => Promise<EdgeSyncContact[]>;
+  readonly onAccountDone?: (acct: ImapAccount, result: EdgePushResult) => void;
+  readonly onAccountError?: (acct: ImapAccount, err: Error) => void;
+}
+
+export interface CloudflareOnlySyncSummary {
+  readonly accountsSynced: number;
+  readonly pushedMessages: number;
+  readonly pushedEvents: number;
+  readonly pushedContacts: number;
+  readonly failures: number;
+}
+
+/**
+ * Runs `--mode cloudflare-only` sync strictly in RAM, signing and pushing batches
+ * to `<workerUrl>/link/sync` with zero local SQLite writes.
+ */
+export async function runCloudflareOnlySync(opts: CloudflareOnlySyncOptions): Promise<CloudflareOnlySyncSummary> {
+  const limit = opts.limit ?? 500;
+  let accountsSynced = 0;
+  let pushedMessages = 0;
+  let pushedEvents = 0;
+  let pushedContacts = 0;
+  let failures = 0;
+
+  for (const acct of opts.accounts) {
+    try {
+      const messages = opts.readImapMessages
+        ? await opts.readImapMessages(acct, opts.identity, limit)
+        : await fetchImapMessagesToMemory(acct, opts.identity, { limit });
+      const events = opts.readCalendarEvents ? await opts.readCalendarEvents(acct) : [];
+      const contacts = opts.readContacts ? await opts.readContacts(acct) : [];
+
+      const provider: EdgeSyncBatch['provider'] = acct.host.includes('icloud') || acct.host.includes('me.com')
+        ? 'icloud'
+        : 'imap';
+
+      const result = await pushSyncBatchToEdge({
+        workerUrl: opts.workerUrl,
+        hmacSecret: opts.hmacSecret,
+        fetchFn: opts.fetchFn,
+        batch: {
+          accountId: acct.id,
+          address: acct.login,
+          provider,
+          messages,
+          events,
+          contacts,
+        },
+      });
+      accountsSynced += 1;
+      pushedMessages += result.syncedMessages;
+      pushedEvents += result.syncedEvents;
+      pushedContacts += result.syncedContacts ?? 0;
+      opts.onAccountDone?.(acct, result);
+    } catch (err) {
+      failures += 1;
+      opts.onAccountError?.(acct, err as Error);
+    }
+  }
+
+  return { accountsSynced, pushedMessages, pushedEvents, pushedContacts, failures };
+}

@@ -67,7 +67,14 @@ function forwardWithScope(request: Request, scope: string): Request {
   return new Request(request, { headers });
 }
 
+export async function scheduled(_controller: unknown, env: Env): Promise<void> {
+  const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
+  const stub = env.SPIRE.get(env.SPIRE.idFromName(spireName));
+  await stub.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+}
+
 export default {
+  scheduled,
   async fetch(request: Request, env: Env): Promise<Response> {
     const u = new URL(request.url);
     const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
