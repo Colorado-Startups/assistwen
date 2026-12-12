@@ -41,3 +41,25 @@ export function findExternalRecipients(recipients: readonly string[], ownerDomai
   }
   return out;
 }
+
+export function deriveOpenSlots(
+  events: readonly ChronoEventInput[],
+  nowMs = Date.now(),
+): Array<{ readonly startAt: string; readonly endAt: string }> {
+  const base = Math.ceil(nowMs / 1_800_000) * 1_800_000;
+  const busy = events
+    .filter((e) => e.busyStatus !== 'free')
+    .map((e) => [Date.parse(e.startAt), Date.parse(e.endAt)] as const)
+    .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e));
+  const out: Array<{ readonly startAt: string; readonly endAt: string }> = [];
+  for (let i = 0; i < 96 && out.length < 3; i += 1) {
+    const s = base + i * 1_800_000;
+    const e = s + 1_800_000;
+    const hr = new Date(s).getUTCHours();
+    if (hr < 15 || hr >= 23) continue;
+    if (!busy.some(([bs, be]) => s < be && bs < e)) {
+      out.push({ startAt: new Date(s).toISOString(), endAt: new Date(e).toISOString() });
+    }
+  }
+  return out;
+}

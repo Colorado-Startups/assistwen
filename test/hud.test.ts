@@ -46,4 +46,10 @@ test('chrono.js pure helpers compute 70% cap and detect external recipients', as
     'b@outside.example.org',
   ]);
   assert.equal(chrono.formatSlotLabel('2026-12-11T15:15:00Z', '2026-12-11T15:45:00Z'), '15:15 UTC (30m)');
+  const open = chrono.deriveOpenSlots(
+    [{ startAt: '2026-12-11T15:00:00Z', endAt: '2026-12-11T16:00:00Z', busyStatus: 'busy' }],
+    Date.parse('2026-12-11T15:00:00Z'),
+  );
+  assert.equal(open.length, 3);
+  assert.equal(open[0].startAt, '2026-12-11T16:00:00.000Z');
 });

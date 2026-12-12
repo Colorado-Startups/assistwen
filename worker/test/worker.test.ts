@@ -357,7 +357,9 @@ test('Public OAuth 2.1 DCR -> /authorize -> /token unlocks /mcp, all 9 tools wor
 
   const calApi = await worker.fetch(new Request('https://spire.example.com/api/calendar', { headers: { authorization: `Bearer ${oauthToken}` } }), env);
   assert.equal(calApi.status, 200);
-  assert.equal(((await calApi.json()) as { events: unknown[] }).events.length, 1);
+  const calJson = (await calApi.json()) as { events: unknown[]; slots: unknown[] };
+  assert.equal(calJson.events.length, 1);
+  assert.equal(calJson.slots.length, 3);
 
   const scrApi = await worker.fetch(new Request('https://spire.example.com/api/scrolls', { headers: { authorization: `Bearer ${oauthToken}` } }), env);
   assert.equal(scrApi.status, 200);

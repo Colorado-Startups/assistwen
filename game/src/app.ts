@@ -1,4 +1,4 @@
-import { computeLoadPct, formatSlotLabel, findExternalRecipients } from './chrono.js';
+import { computeLoadPct, formatSlotLabel, findExternalRecipients, deriveOpenSlots } from './chrono.js';
 import type { CalEvent, HandItem, ScrollItem, SlotItem } from './demo.js';
 
 interface QueueItem {
@@ -311,7 +311,7 @@ async function bootstrap(): Promise<void> {
   const [spire, hand, cal, scr, app] = await Promise.all([
     apiJson<typeof state.spire>('/api/spire'),
     apiJson<{ hand?: HandItem[] }>('/api/hand'),
-    apiJson<{ events?: CalEvent[] }>('/api/calendar'),
+    apiJson<{ events?: CalEvent[]; slots?: SlotItem[] }>('/api/calendar'),
     apiJson<{ scrolls?: ScrollItem[] }>('/api/scrolls'),
     apiJson<{ queue?: Array<{ id: string; kind: string; title: string; state: string; digest_sha256?: string }> }>('/api/approvals'),
   ]);
@@ -322,6 +322,10 @@ async function bootstrap(): Promise<void> {
   if (spire && typeof spire.clarity_xp === 'number') state.spire = spire;
   if (hand && Array.isArray(hand.hand)) state.hand = hand.hand;
   if (cal && Array.isArray(cal.events)) state.events = cal.events;
+  if (cal && Array.isArray(cal.slots) && cal.slots.length) state.slots = cal.slots;
+  else if (state.slots.length === 0) {
+    state.slots = deriveOpenSlots(state.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+  }
   if (scr && Array.isArray(scr.scrolls)) state.scrolls = scr.scrolls;
   if (app && Array.isArray(app.queue)) {
     state.queue = app.queue.map((q) => ({

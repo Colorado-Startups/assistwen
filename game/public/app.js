@@ -1,4 +1,4 @@
-import { computeLoadPct, formatSlotLabel, findExternalRecipients } from './chrono.js';
+import { computeLoadPct, formatSlotLabel, findExternalRecipients, deriveOpenSlots } from './chrono.js';
 const state = {
     spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
     ownerDomain: 'example.com',
@@ -298,6 +298,11 @@ async function bootstrap() {
         state.hand = hand.hand;
     if (cal && Array.isArray(cal.events))
         state.events = cal.events;
+    if (cal && Array.isArray(cal.slots) && cal.slots.length)
+        state.slots = cal.slots;
+    else if (state.slots.length === 0) {
+        state.slots = deriveOpenSlots(state.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+    }
     if (scr && Array.isArray(scr.scrolls))
         state.scrolls = scr.scrolls;
     if (app && Array.isArray(app.queue)) {

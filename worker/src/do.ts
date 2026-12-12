@@ -11,6 +11,7 @@ import {
   upsertScrollManifest,
 } from '../../src/store/messages.ts';
 import { handleMcpRequest } from './mcp.ts';
+import { suggestThreeSlots } from '../../src/calendar/chrono.ts';
 import {
   registerDcrClient,
   verifyPkceCodeExchange,
@@ -420,10 +421,21 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/api/calendar' && request.method === 'GET') {
-      const events = this.sql.all(
+      const events = this.sql.all<{
+        event_uid: string;
+        title: string;
+        start_at: string;
+        end_at: string;
+        busy_status: string;
+      }>(
         'SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24',
       );
-      return json({ events });
+      const startMs = Date.now();
+      const winStart = new Date(startMs).toISOString();
+      const winEnd = new Date(startMs + 48 * 3_600_000).toISOString();
+      const busy = events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
+      const slots = suggestThreeSlots(busy, winStart, winEnd, 30);
+      return json({ events, slots });
     }
 
     if (u.pathname === '/api/scrolls' && request.method === 'GET') {

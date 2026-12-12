@@ -30,6 +30,7 @@ jobs:
         package.json
         package-lock.json
         tsconfig.json
+        tsconfig.bin.json
         tsconfig.game.json
         knip.json
         .github/workflows/ci.yml
@@ -44,6 +45,7 @@ jobs:
         package.json
         package-lock.json
         tsconfig.json
+        tsconfig.bin.json
         tsconfig.game.json
         .github/workflows/ci.yml
       short: |
@@ -54,5 +56,6 @@ jobs:
         npm run typecheck
         npx tsc -p worker/tsconfig.json --noEmit
         npx tsc -p tsconfig.game.json --noEmit
+        npm run build
         npm test
         node --test "worker/test/**/*.test.ts"

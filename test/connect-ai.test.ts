@@ -120,6 +120,21 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
     const rows = JSON.parse(out);
     assert.equal(rows[0].ok, true);
     assert.equal(rows[0].dryRun, true);
+
+    const distBin = path.resolve('dist/tools/connect-ai.js');
+    if (fs.existsSync(distBin)) {
+      const distOut = execFileSync(process.execPath, [
+        distBin,
+        '--client',
+        'antigravity',
+        '--url',
+        'https://spire.example.workers.dev',
+        '--config',
+        path.join(tmp, 'dist-out.json'),
+        '--dry-run',
+      ], { encoding: 'utf8' });
+      assert.equal(JSON.parse(distOut)[0].ok, true);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
