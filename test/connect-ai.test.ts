@@ -12,7 +12,7 @@ import {
   stripJsoncComments,
   uninstallClient,
   validateMcpUrl,
-} from '../tools/connect-ai.mjs';
+} from '../tools/connect-ai.ts';
 
 test('validates HTTPS MCP endpoints and rejects disallowed providers, subdomains, trailing dots, and loopback hosts', () => {
   assert.equal(validateMcpUrl('https://spire.example.workers.dev'), 'https://spire.example.workers.dev/mcp');
@@ -106,7 +106,7 @@ test('refuses symlinked config targets and executes cleanly when CLI is invoked 
 
     // Invoke CLI via symlink (mimics node_modules/.bin/assistwen-connect)
     const symBin = path.join(tmp, 'assistwen-connect');
-    fs.symlinkSync(path.resolve('tools/connect-ai.mjs'), symBin);
+    fs.symlinkSync(path.resolve('tools/connect-ai.ts'), symBin);
     const out = execFileSync(process.execPath, [
       symBin,
       '--client',

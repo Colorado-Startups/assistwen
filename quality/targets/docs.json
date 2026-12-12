@@ -95,7 +95,7 @@
           "doc": "plugin/README.md",
           "area": [
             "plugin/",
-            "tools/connect-ai.mjs"
+            "tools/connect-ai.ts"
           ]
         },
         {

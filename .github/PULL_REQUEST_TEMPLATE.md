@@ -6,7 +6,7 @@
 
 ## Verification
 - [ ] `npm run typecheck && npm test`
-- [ ] `python3 -I tools/check_dashes.py`
+- [ ] `node tools/check-dashes.ts`
 - [ ] Visual docs / wiki updated if behavior or structure changed
 
 Agent-helped: yes/no

@@ -119,7 +119,7 @@ export class AssistwenSpire {
   issueAccessToken(scope: string, ttlSec = 3600): string {
     const rand = new Uint8Array(24);
     crypto.getRandomValues(rand);
-    const token = 'mdr_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    const token = 'ast_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
     this.sql.run(
       'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
       `oauth_token:${token}`,
@@ -302,7 +302,7 @@ export class AssistwenSpire {
       }
       const rand = new Uint8Array(18);
       crypto.getRandomValues(rand);
-      const code = 'mdc_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+      const code = 'asto_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
       this.issueAuthCode({
         code,
         clientId: registered.clientId,

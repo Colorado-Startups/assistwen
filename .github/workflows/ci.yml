@@ -30,6 +30,7 @@ jobs:
         package.json
         package-lock.json
         tsconfig.json
+        tsconfig.game.json
         knip.json
         .github/workflows/ci.yml
       standard-paths: |
@@ -39,16 +40,19 @@ jobs:
         worker/**
         game/**
         plugin/**
+        tools/**
         package.json
         package-lock.json
         tsconfig.json
+        tsconfig.game.json
         .github/workflows/ci.yml
       short: |
-        python3 -I tools/check_dashes.py
-        node --test "test/**/*.test.ts" "worker/test/**/*.test.mjs"
+        node tools/check-dashes.ts
+        node --test "test/**/*.test.ts" "worker/test/**/*.test.ts"
       standard: |
-        python3 -I tools/check_dashes.py
+        node tools/check-dashes.ts
         npm run typecheck
         npx tsc -p worker/tsconfig.json --noEmit
+        npx tsc -p tsconfig.game.json --noEmit
         npm test
-        node --test "worker/test/**/*.test.mjs"
+        node --test "worker/test/**/*.test.ts"

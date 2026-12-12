@@ -61,7 +61,7 @@ sequenceDiagram
   Owner->>CLI: 2. Configure ~/.assistwen/config.json locally (never in git)
   CLI->>WS: 3. Sync inbox, calendar, contacts, recent Drive manifests
   CLI->>Edge: 4. Stream plain-text index over /link HMAC WebSocket
-  Owner->>AI: 5. Connect via tools/connect-ai.mjs + OAuth 2.1 PKCE
+  Owner->>AI: 5. Connect via tools/connect-ai.ts + OAuth 2.1 PKCE
   AI-->>Owner: 6. Propose replies, 3-chip slots, and Scroll attachments
   Owner->>WS: 7. Clear hand behind Wax Seal + 10s Recall & log UX fixes
 ```
@@ -69,7 +69,7 @@ sequenceDiagram
 | Dogfood Guardrail | Rule | Enforced By |
 |---|---|---|
 | Zero personal data in git | Keep real customer addresses (`@*.example.{com,net,org}` fixtures only in repo), tokens, and Keychain data in local `~/.assistwen/` only | `test/privacy.test.ts` |
-| Zero autonomous writes | Every send, calendar invite, and unsubscribe waits for owner Wax Seal click + 10s Recall | `test/privacy.test.ts` + `worker/test/worker.test.mjs` |
+| Zero autonomous writes | Every send, calendar invite, and unsubscribe waits for owner Wax Seal click + 10s Recall | `test/privacy.test.ts` + `worker/test/worker.test.ts` |
 | `$0` Free Tier cap | Single Worker + single SQLite Durable Object with WebSocket Hibernation (`<= 5ms` CPU per request) | `worker/wrangler.example.jsonc` |
 | Companion desktop dogfooding | Mirror every workflow in [`Colorado-Startups/assistwen-pro`](https://github.com/Colorado-Startups/assistwen-pro) (`#23`) | [Board #14](https://github.com/orgs/Colorado-Startups/projects/14) & [Board #15](https://github.com/orgs/Colorado-Startups/projects/15) |
 
@@ -79,5 +79,5 @@ sequenceDiagram
 |---|---|---|
 | TypeScript check | `npm run typecheck` | `0` errors |
 | Engine + Privacy + HUD tests | `npm test` | `100%` pass (`test/privacy.test.ts`, `test/hud.test.ts` `< 15,360 B`) |
-| Worker Edge + `/mcp` tests | `node --test worker/test/worker.test.mjs` | `100%` pass |
-| Dash hygiene | `python3 -I tools/check_dashes.py` | `0` em dashes or spaced en dashes |
+| Worker Edge + `/mcp` tests | `node --test worker/test/worker.test.ts` | `100%` pass |
+| Dash hygiene | `node tools/check-dashes.ts` | `0` em dashes or spaced en dashes |

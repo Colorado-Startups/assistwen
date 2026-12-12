@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-  U["Owner"] --> OSS["OSS CLI: tools/connect-ai.mjs<br/>Atomic 0600 + .bak + Symlink Refusal"]
+  U["Owner"] --> OSS["OSS CLI: tools/connect-ai.ts<br/>Atomic 0600 + .bak + Symlink Refusal"]
   U --> PRO["Store App: NSSavePanel ZIP<br/>+ Remote /mcp URL + goose://"]
   OSS --> CLIENTS["8 Allowed AI Desktop Apps"]
   PRO --> CLIENTS
