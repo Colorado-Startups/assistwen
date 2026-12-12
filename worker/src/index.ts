@@ -39,12 +39,14 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-type AuthResult = { readonly authorized: true; readonly scope: string } | { readonly authorized: false };
+type AuthResult =
+  | { readonly authorized: true; readonly scope: string; readonly isOwner: boolean }
+  | { readonly authorized: false };
 
 async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, origin: string): Promise<AuthResult> {
   const authHeader = request.headers.get('authorization');
   if (verifyBearerHeader(authHeader, env.MCP_BEARER_TOKEN)) {
-    return { authorized: true, scope: 'assistwen:read assistwen:propose' };
+    return { authorized: true, scope: 'assistwen:read assistwen:propose', isOwner: true };
   }
   if (!authHeader || !authHeader.startsWith('Bearer ')) return { authorized: false };
   const presented = authHeader.slice('Bearer '.length).trim();
@@ -62,13 +64,16 @@ async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, 
   return {
     authorized: true,
     scope: typeof data.scope === 'string' && data.scope.trim() ? data.scope : 'assistwen:read',
+    isOwner: false,
   };
 }
 
-function forwardWithScope(request: Request, scope: string): Request {
+function forwardWithAuth(request: Request, scope: string, isOwner: boolean): Request {
   const headers = new Headers(request.headers);
   headers.delete('x-assistwen-scope');
+  headers.delete('x-assistwen-owner');
   headers.set('x-assistwen-scope', scope);
+  headers.set('x-assistwen-owner', isOwner ? '1' : '0');
   return new Request(request, { headers });
 }
 
@@ -115,7 +120,7 @@ async function handleMcpProxyRoute(request: Request, env: Env, stub: SpireStub, 
       },
     });
   }
-  return stub.fetch(forwardWithScope(request, auth.scope));
+  return stub.fetch(forwardWithAuth(request, auth.scope, auth.isOwner));
 }
 
 export async function scheduled(_controller: unknown, env: Env): Promise<void> {
@@ -148,7 +153,7 @@ export default {
     if (u.pathname === '/mcp') return handleMcpProxyRoute(request, env, stub, u);
     if (u.pathname.startsWith('/api/')) {
       const auth = await isAuthorizedRequest(request, env, stub, u.origin);
-      return auth.authorized ? stub.fetch(forwardWithScope(request, auth.scope)) : json({ error: 'Unauthorized' }, 401);
+      return auth.authorized ? stub.fetch(forwardWithAuth(request, auth.scope, auth.isOwner)) : json({ error: 'Unauthorized' }, 401);
     }
     if (u.pathname === '/internal' || u.pathname.startsWith('/internal/')) return json({ error: 'Forbidden' }, 403);
     if (env.ASSETS) return env.ASSETS.fetch(request);
