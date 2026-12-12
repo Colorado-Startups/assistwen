@@ -202,5 +202,31 @@ CREATE TABLE IF NOT EXISTS actions (
   ok         INTEGER NOT NULL DEFAULT 1
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '2')
+-- VIP relationship context synced from Contacts / CardDAV / People APIs.
+CREATE TABLE IF NOT EXISTS contacts (
+  email              TEXT PRIMARY KEY,
+  name               TEXT,
+  org_domain         TEXT NOT NULL,
+  vip_tier           INTEGER NOT NULL DEFAULT 0,
+  response_sla_hours INTEGER NOT NULL DEFAULT 24,
+  thread_count       INTEGER NOT NULL DEFAULT 0,
+  last_contact_at    TEXT,
+  provider           TEXT NOT NULL DEFAULT 'google',
+  notes              TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_vip ON contacts(vip_tier DESC, thread_count DESC);
+
+-- Owner persona, voice style, active Workflow Jokers, and Rest Days (single profile row).
+CREATE TABLE IF NOT EXISTS persona_profile (
+  id                     INTEGER PRIMARY KEY CHECK (id = 1),
+  initiatives_md         TEXT NOT NULL DEFAULT '',
+  style_md               TEXT NOT NULL DEFAULT '',
+  standing_replies_json  TEXT NOT NULL DEFAULT '{}',
+  style_attunement_pct   INTEGER NOT NULL DEFAULT 80,
+  active_jokers_json     TEXT NOT NULL DEFAULT '["dawn_shield"]',
+  rest_days_json         TEXT NOT NULL DEFAULT '[]',
+  updated_at             TEXT NOT NULL
+);
+
+INSERT INTO meta (key, value) VALUES ('schema_version', '3')
 ON CONFLICT (key) DO UPDATE SET value = excluded.value;

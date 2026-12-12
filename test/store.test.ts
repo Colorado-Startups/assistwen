@@ -15,6 +15,10 @@ import {
   upsertScrollManifest,
   enqueueApproval,
   decideApproval,
+  upsertContact,
+  listVipContacts,
+  getPersonaProfile,
+  upsertPersonaProfile,
 } from '../src/store/messages.ts';
 import type { MessageRow } from '../src/store/messages.ts';
 
@@ -148,7 +152,7 @@ test('portable durableSql and openSql initialize identical tables and support ca
     .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'messages_fts%' ORDER BY name")
     .map((r) => r.name);
   assert.deepEqual(tablesFromDurable, tablesFromNode);
-  for (const required of ['calendar_events', 'calendar_proposals', 'scroll_manifests', 'game_profile', 'game_events', 'approval_queue']) {
+  for (const required of ['calendar_events', 'calendar_proposals', 'scroll_manifests', 'game_profile', 'game_events', 'approval_queue', 'contacts', 'persona_profile']) {
     assert.ok(tablesFromDurable.includes(required), `missing table ${required}`);
   }
 
@@ -278,4 +282,68 @@ test('indexed query on 200 synthetic messages completes under 5ms', () => {
   assert.equal(rows.length, 20);
   assert.ok(elapsedMs < 5, `expected indexed query < 5ms, got ${elapsedMs.toFixed(2)}ms`);
   d.close();
+});
+
+test('schema v3 contacts and persona_profile round-trip cleanly via portable Sql', () => {
+  const opened = openSql(':memory:');
+  const ver = opened.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'")[0]?.value;
+  assert.equal(ver, '3');
+
+  upsertContact(opened.sql, {
+    email: 'Board@Example.com',
+    name: 'Board Chair',
+    orgDomain: 'example.com',
+    vipTier: 2,
+    responseSlaHours: 4,
+    threadCount: 12,
+    lastContactAt: '2026-12-11T12:00:00Z',
+    provider: 'google',
+    notes: 'Priority quarterly review',
+  });
+  upsertContact(opened.sql, {
+    email: 'newsletter@example.org',
+    orgDomain: 'example.org',
+    vipTier: 0,
+    threadCount: 30,
+  });
+  upsertContact(opened.sql, {
+    email: 'partner@example.net',
+    name: 'Key Partner',
+    orgDomain: 'example.net',
+    vipTier: 1,
+    threadCount: 5,
+    provider: 'icloud',
+  });
+
+  const vips = listVipContacts(opened.sql, 1);
+  assert.equal(vips.length, 2);
+  assert.equal(vips[0]?.email, 'board@example.com');
+  assert.equal(vips[0]?.vipTier, 2);
+  assert.equal(vips[0]?.responseSlaHours, 4);
+  assert.equal(vips[1]?.email, 'partner@example.net');
+
+  assert.equal(getPersonaProfile(opened.sql), null);
+  upsertPersonaProfile(opened.sql, {
+    initiativesMd: '- Launch Q4 Spire\n- Protect focus blocks',
+    styleMd: 'Warm, direct, under 3 sentences.',
+    standingReplies: { intro: 'Happy to connect next Tuesday.' },
+    styleAttunementPct: 86,
+    activeJokers: ['dawn_shield', 'voice_mirror'],
+    restDays: ['2026-12-13'],
+    updatedAt: '2026-12-11T15:00:00Z',
+  });
+  upsertPersonaProfile(opened.sql, {
+    styleAttunementPct: 91,
+    updatedAt: '2026-12-11T16:00:00Z',
+  });
+
+  const profile = getPersonaProfile(opened.sql);
+  assert.ok(profile !== null);
+  assert.equal(profile.id, 1);
+  assert.equal(profile.styleAttunementPct, 91);
+  assert.equal(profile.styleMd, 'Warm, direct, under 3 sentences.');
+  assert.deepEqual(profile.activeJokers, ['dawn_shield', 'voice_mirror']);
+  assert.deepEqual(profile.restDays, ['2026-12-13']);
+  assert.deepEqual(profile.standingReplies, { intro: 'Happy to connect next Tuesday.' });
+  opened.close();
 });

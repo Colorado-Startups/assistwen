@@ -3,7 +3,7 @@
 // and Cloudflare Durable Object storage (no PRAGMA, no BEGIN/COMMIT).
 import type { Sql } from './sql.ts';
 
-export const SCHEMA_VERSION = '2';
+export const SCHEMA_VERSION = '3';
 
 export const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS meta (
@@ -180,6 +180,28 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     target     TEXT NOT NULL,
     detail     TEXT,
     ok         INTEGER NOT NULL DEFAULT 1
+  )`,
+  `CREATE TABLE IF NOT EXISTS contacts (
+    email              TEXT PRIMARY KEY,
+    name               TEXT,
+    org_domain         TEXT NOT NULL,
+    vip_tier           INTEGER NOT NULL DEFAULT 0,
+    response_sla_hours INTEGER NOT NULL DEFAULT 24,
+    thread_count       INTEGER NOT NULL DEFAULT 0,
+    last_contact_at    TEXT,
+    provider           TEXT NOT NULL DEFAULT 'google',
+    notes              TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_contacts_vip ON contacts(vip_tier DESC, thread_count DESC)',
+  `CREATE TABLE IF NOT EXISTS persona_profile (
+    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    initiatives_md         TEXT NOT NULL DEFAULT '',
+    style_md               TEXT NOT NULL DEFAULT '',
+    standing_replies_json  TEXT NOT NULL DEFAULT '{}',
+    style_attunement_pct   INTEGER NOT NULL DEFAULT 80,
+    active_jokers_json     TEXT NOT NULL DEFAULT '["dawn_shield"]',
+    rest_days_json         TEXT NOT NULL DEFAULT '[]',
+    updated_at             TEXT NOT NULL
   )`,
 ];
 

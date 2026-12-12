@@ -1,19 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  INTENT_BASE_CLARITY,
   LIGHT_RANKS,
+  MAX_ACTIVE_JOKERS,
+  MIRROR_CHARMS,
   STORM_BOSS_WAVES,
   applyTriageAction,
   buildQuietSpireReport,
+  computeDeckPurity,
   createInitialSpireState,
   dealIntentHand,
+  equipJokers,
   flushElapsedRecalls,
   parseSpireState,
   rankForClarity,
   rankProgressFraction,
   recallPendingAction,
+  recordStyleAttunement,
   serializeSpireState,
   startRecallWindow,
+  toggleRestDay,
 } from '../src/game/assistwen-model.ts';
 
 test('rank progression starts with 20% endowed Dawnlight progress and promotes cleanly', () => {
@@ -233,4 +240,80 @@ test('spire.json schema v1 validates strictly and round-trips pending recall rev
   assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","bossWaveIndex":99}'));
   assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","recalls":[null]}'));
   assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","charms":["fake"]}'));
+  assert.throws(() => parseSpireState('{"schemaVersion":1,"clarityXp":0,"mode":"relaxed_flow","activeJokers":["vip_beacon","chrono_glass","scroll_binder","dawn_shield"]}'));
+
+  // Legacy v1 payload without activeJokers / restDays / styleAttunementPct remains parseable
+  const legacyParsed = parseSpireState('{"schemaVersion":1,"clarityXp":45,"mode":"relaxed_flow"}');
+  assert.deepEqual(legacyParsed.activeJokers, ['dawn_shield']);
+  assert.deepEqual(legacyParsed.restDays, []);
+  assert.equal(legacyParsed.styleAttunementPct, 80);
+});
+
+test('Balatro + SDT upgrades: 3-slot jokers, deck purity, voice attunement, rest days, and intent clarity', () => {
+  assert.deepEqual(INTENT_BASE_CLARITY, {
+    vip: 30,
+    calendar: 25,
+    scroll: 20,
+    sweep: 40,
+    draft: 15,
+  });
+  assert.ok(MIRROR_CHARMS.some((c) => c.id === 'voice_mirror'));
+
+  let state = createInitialSpireState('2026-12-11T09:00:00Z');
+  // Free swap capped at 3 unique slots (SDT autonomy)
+  state = equipJokers(
+    state,
+    ['voice_mirror', 'vip_beacon', 'voice_mirror', 'chrono_glass', 'sweep_lantern'],
+    '2026-12-11T09:01:00Z',
+  );
+  assert.equal(state.activeJokers.length, MAX_ACTIVE_JOKERS);
+  assert.deepEqual(state.activeJokers, ['voice_mirror', 'vip_beacon', 'chrono_glass']);
+  assert.equal(state.clarityXp, 0);
+
+  // Rest Day preserves streakDays and toggles idempotently
+  const rested = toggleRestDay({ ...state, streakDays: 9 }, '2026-12-13T10:00:00Z', '2026-12-13T10:00:00Z');
+  assert.equal(rested.streakDays, 9);
+  assert.deepEqual(rested.restDays, ['2026-12-13']);
+  const unrested = toggleRestDay(rested, '2026-12-13');
+  assert.deepEqual(unrested.restDays, []);
+
+  // Deck Purity rises as RFC 8058 unsubscribes thin non-human mail
+  const beforeThin = computeDeckPurity(12, 60);
+  const afterThin = computeDeckPurity(12, 24);
+  assert.ok(afterThin > beforeThin);
+  assert.equal(beforeThin, 20);
+  assert.equal(afterThin, 50);
+  assert.equal(computeDeckPurity(0, 0), 100);
+
+  // Voice attunement moves monotonically on unedited vs edited feedback
+  const up = recordStyleAttunement(80, true);
+  const down = recordStyleAttunement(80, false);
+  assert.ok(up > 80 && up <= 100);
+  assert.ok(down < 80 && down >= 0);
+
+  // Intent base clarity + equipped voice_mirror bonus on unedited VIP reply
+  state = dealIntentHand(
+    state,
+    [
+      { id: 'v1', intent: 'vip', title: 'Board Reply', fromAddr: 'chair@example.com' },
+      { id: 'c1', intent: 'calendar', title: 'Slot Sync', fromAddr: 'ops@example.com' },
+      { id: 's1', intent: 'sweep', title: 'Old Digest', fromAddr: 'digest@example.org' },
+    ],
+    '2026-12-11T09:02:00Z',
+  );
+  // vip (30 * 1.5 = 45) + vip_beacon (+10) + voice_mirror unedited (+12) = 67
+  const vipOut = applyTriageAction(state, 'v1', 'reply', {
+    nowIso: '2026-12-11T09:02:10Z',
+    uneditedReply: true,
+  });
+  assert.equal(vipOut.clarityDelta, 67);
+  assert.ok(vipOut.state.styleAttunementPct > 80);
+
+  // calendar (25 * 2.0 = 50)
+  const calOut = applyTriageAction(vipOut.state, 'c1', 'schedule', { nowIso: '2026-12-11T09:02:20Z' });
+  assert.equal(calOut.clarityDelta, 50);
+
+  // sweep archive (40 * 1.0 = 40)
+  const sweepOut = applyTriageAction(calOut.state, 's1', 'archive', { nowIso: '2026-12-11T09:02:30Z' });
+  assert.equal(sweepOut.clarityDelta, 40);
 });
