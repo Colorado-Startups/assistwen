@@ -1,323 +1,192 @@
 import { computeLoadPct, formatSlotLabel, findExternalRecipients, deriveOpenSlots } from './chrono.js';
-const state = {
+const JOKERS = {
+    dawn_shield: 'Dawn Shield (1.0x)', vip_beacon: 'VIP Beacon (+10)', chrono_glass: 'Chrono Glass (2.0x)',
+    scroll_binder: 'Scroll Binder (1.5x)', sweep_lantern: 'Sweep Lantern (+15)', radiant_spire: 'Radiant Spire (3.0x)', voice_mirror: 'Voice Mirror (+12)',
+};
+const ACT_KEYS = { e: 'seal', r: 'reply', s: 'chrono', c: 'scroll', f: 'cull', u: 'unsub' };
+const S = {
     spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
     ownerDomain: 'example.com',
-    hand: [],
-    events: [],
-    slots: [],
-    scrolls: [],
-    queue: [],
-    sel: 0,
-    handClears: 0,
-    recall: null,
-    timer: null,
-    viewerLoaded: false,
+    hand: [], events: [], slots: [], scrolls: [], contacts: [],
+    persona: { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] },
+    deckPurityPct: 100, noiseSenders: [], focusCharters: [],
+    jokers: ['dawn_shield', 'vip_beacon', 'chrono_glass'],
+    queue: [], sel: 0, clears: 0, chain: 0, combo: null, tab: 'hand', recall: null, timer: null,
 };
 const $ = (id) => document.getElementById(id);
-function el(tag, cls, text) {
-    const node = document.createElement(tag);
+const txt = (id, v) => { const n = $(id); if (n)
+    n.textContent = v; };
+const el = (tag, cls, t) => {
+    const n = document.createElement(tag);
     if (cls)
-        node.className = cls;
-    if (text !== undefined)
-        node.textContent = text;
-    return node;
-}
-async function apiJson(path, opts) {
+        n.className = cls;
+    if (t !== undefined)
+        n.textContent = t;
+    return n;
+};
+const btn = (cls, t, fn) => { const b = el('button', cls, t); b.type = 'button'; b.onclick = fn; return b; };
+async function apiJson(p, o) {
     try {
-        const r = await fetch(path, opts);
+        const r = await fetch(p, o);
         return r.ok ? (await r.json()) : null;
     }
     catch {
         return null;
     }
 }
-function drawSpire() {
-    const c = $('spireCanvas');
-    if (!c)
-        return;
-    const ctx = c.getContext('2d');
-    if (!ctx)
-        return;
-    ctx.clearRect(0, 0, c.width, c.height);
-    const g = ctx.createLinearGradient(0, 0, c.width, c.height);
-    g.addColorStop(0, '#001970');
-    g.addColorStop(1, '#0d9488');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(160, 12);
-    ctx.lineTo(205, 98);
-    ctx.lineTo(115, 98);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#001970';
-    ctx.font = '12px sans-serif';
-    ctx.fillText(`XP ${state.spire.clarity_xp} | Hand ${Math.min(5, state.handClears)}/5`, 12, 22);
+const post = (p, b) => apiJson(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+const modals = () => import('./hud-modals.js');
+const host = { post, setTab, render };
+function setTab(t) {
+    S.tab = t;
+    document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset['tab'] === t)));
+    $('handArena')?.classList.toggle('hidden', t !== 'hand');
+    $('arenaMount')?.classList.toggle('hidden', t === 'hand');
+    if (t === 'hand')
+        render();
+    else
+        void modals().then((m) => m.mountArenaTab(t, $('arenaMount'), S, host));
 }
 function render() {
-    $('rankBadge').textContent = state.spire.rank_key || 'Dawnlight';
-    $('xpValue').textContent = String(state.spire.clarity_xp || 0);
-    $('streakValue').textContent = `${state.spire.streak_days || 0}d`;
-    $('handValue').textContent = `${Math.min(5, state.handClears)}/5`;
-    $('shieldBadge').textContent = state.spire.accuracy_shield ? 'Shield Ready' : 'Shield Spent';
-    $('stormLabel').textContent = state.hand.length ? `${state.hand.length} cards active` : 'Inbox Zero Cleared';
-    const handNodes = state.hand.map((card, i) => {
-        const b = el('button', 'hand-card');
-        b.type = 'button';
+    const cur = S.hand[S.sel], rank = S.spire.rank_key || 'Dawnlight';
+    for (const [id, v] of [
+        ['rankBadge', rank], ['xpValue', String(S.spire.clarity_xp || 0)], ['streakValue', `${S.spire.streak_days || 0}d`],
+        ['handValue', `${Math.min(5, S.clears)}/5`], ['purityValue', `${S.deckPurityPct}%`], ['attunementValue', `${S.persona.styleAttunementPct}%`],
+        ['shieldBadge', S.spire.accuracy_shield > 0 ? `Dawn Shield ${S.spire.accuracy_shield}` : 'Shield Spent'],
+        ['stormLabel', S.hand.length ? `${S.hand.length} cards active` : 'Inbox Zero Cleared'],
+        ['detailSubject', cur ? cur.subject : 'Inbox Zero Achieved'],
+        ['detailMeta', cur ? `From ${cur.from_addr} | Thread ${cur.thread_key}` : 'Press Quiet Spire or wait for new incoming mail.'],
+        ['detailBody', cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : ''],
+    ])
+        txt(id, v);
+    const cb = $('comboBanner');
+    if (cb) {
+        cb.classList.toggle('hidden', !S.combo);
+        if (S.combo)
+            cb.textContent = `${S.combo.label}: ${S.combo.chips} x ${S.combo.mult.toFixed(1)} = +${S.combo.xp} XP`;
+    }
+    $('jokerStrip')?.replaceChildren(...S.jokers.slice(0, 3).map((id, i) => btn('joker-slot', JOKERS[id] ?? id, () => void modals().then((m) => m.swapJoker(S, host, i)))), el('span', 'pill shield', `Chain ${S.chain} | ${(1 + Math.min(4, S.chain) * 0.5).toFixed(1)}x`));
+    const cards = S.hand.map((c, i) => {
+        const b = btn('hand-card', '', () => { S.sel = i; render(); });
         b.setAttribute('role', 'option');
-        b.setAttribute('aria-selected', String(i === state.sel));
-        b.append(el('strong', '', card.subject), el('div', 'sub', `${card.from_addr} | ${card.sender_class || 'inbox'}`));
-        b.addEventListener('click', () => {
-            state.sel = i;
-            render();
-        });
+        b.setAttribute('aria-selected', String(i === S.sel));
+        b.append(el('strong', '', c.subject), el('div', 'sub', `${c.from_addr} | ${c.sender_class || 'inbox'}`));
         return b;
     });
-    $('handList').replaceChildren(...(handNodes.length ? handNodes : [el('p', 'sub', 'Mirror Spire clear. Quiet Spire ready.')]));
-    const cur = state.hand[state.sel];
-    $('detailSubject').textContent = cur ? cur.subject : 'Inbox Zero Achieved';
-    $('detailMeta').textContent = cur ? `From ${cur.from_addr} | Thread ${cur.thread_key}` : 'Press Quiet Spire or wait for new incoming mail.';
-    $('detailBody').textContent = cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : '';
-    const load = computeLoadPct(state.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
-    $('loadBadge').textContent = `Load ${load.pct}%`;
+    $('handList').replaceChildren(...(cards.length ? cards : [el('p', 'sub', 'Mirror Spire clear. Quiet Spire ready.')]));
+    const load = computeLoadPct(S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+    txt('loadBadge', `Load ${load.pct}%`);
     $('loadBadge').className = load.overCap ? 'pill warn' : 'pill';
     $('loadBar').style.width = `${load.pct}%`;
     $('loadBar').className = load.overCap ? 'meter-fill over' : 'meter-fill';
-    $('slotChips').replaceChildren(...state.slots.slice(0, 3).map((s) => {
-        const btn = el('button', 'btn-secondary', formatSlotLabel(s.startAt, s.endAt));
-        btn.type = 'button';
-        btn.addEventListener('click', () => void queueAction('calendar', `Schedule: ${formatSlotLabel(s.startAt, s.endAt)}`, `${cur ? cur.subject : 'Meeting'} @ ${s.startAt}`));
-        return btn;
-    }));
-    const ext = cur ? findExternalRecipients([cur.from_addr], state.ownerDomain) : [];
-    $('leakBanner').classList.toggle('hidden', ext.length === 0);
+    $('slotChips').replaceChildren(...S.slots.slice(0, 3).map((s) => btn('btn-secondary', formatSlotLabel(s.startAt, s.endAt), () => void modals().then((m) => m.queueAction(S, host, 'calendar', `Schedule: ${formatSlotLabel(s.startAt, s.endAt)}`, `${cur?.subject ?? 'Meeting'} @ ${s.startAt}`, 'Time-Turner', 40, 2, 'chrono')))));
+    const ext = cur ? findExternalRecipients([cur.from_addr], S.ownerDomain) : [];
+    $('leakBanner').classList.toggle('hidden', !ext.length);
     if (ext.length)
-        $('leakBanner').textContent = `External recipient domain detected: ${ext.join(', ')}`;
-    $('scrollList').replaceChildren(...state.scrolls.map((sc) => {
-        const b = el('button', 'hand-card', `[${sc.provider}] ${sc.name}${sc.shared_external ? ' (External share)' : ''}`);
-        b.type = 'button';
-        b.addEventListener('click', () => void queueAction('scroll', `Attach ${sc.name}`, `Scroll ${sc.provider}:${sc.file_id} for ${cur ? cur.from_addr : 'draft'}`));
-        return b;
-    }));
-    $('queueList').replaceChildren(...(state.queue.length
-        ? state.queue.map((q) => el('div', 'hand-card', `[${q.state}] ${q.title} | ${q.digestShort}`))
+        txt('leakBanner', `External recipient domain detected: ${ext.join(', ')}`);
+    $('scrollList').replaceChildren(...S.scrolls.map((sc) => btn('hand-card', `[${sc.provider}] ${sc.name}${sc.shared_external ? ' (External share)' : ''}`, () => void modals().then((m) => m.queueAction(S, host, 'scroll', `Attach ${sc.name}`, `Scroll ${sc.provider}:${sc.file_id} for ${cur?.from_addr ?? 'draft'}`, 'Scroll Binder', 25, 1.5, 'scroll')))));
+    $('queueList').replaceChildren(...(S.queue.length
+        ? S.queue.map((q) => el('div', 'hand-card', `[${q.state}] ${q.title} | ${q.digestShort}`))
         : [el('p', 'sub', 'No pending proposals. Every reply, invite, or scroll enters Wax Seal Queue first.')]));
-    if (state.recall) {
-        $('recallBar').classList.remove('hidden');
-        $('recallText').textContent = `Recall window: ${state.recall.left}s (${state.recall.label})`;
-    }
-    else {
-        $('recallBar').classList.add('hidden');
-    }
-    drawSpire();
+    $('recallBar').classList.toggle('hidden', !S.recall);
+    if (S.recall)
+        txt('recallText', `Recall window: ${S.recall.left}s (${S.recall.label})`);
+    void import('./spire-canvas.js').then((m) => m.drawSpire($('spireCanvas'), {
+        xp: S.spire.clarity_xp, clears: S.clears, rank, purityPct: S.deckPurityPct,
+        attunementPct: S.persona.styleAttunementPct, reducedMotion: document.body.dataset['reducedMotion'] === 'true',
+    }));
+    if (S.tab !== 'hand')
+        void modals().then((m) => m.mountArenaTab(S.tab, $('arenaMount'), S, host));
 }
-function startRecall(label, undoFn) {
-    if (state.timer)
-        clearInterval(state.timer);
-    state.recall = { left: 10, label, undoFn };
-    state.timer = setInterval(() => {
-        if (!state.recall)
-            return;
-        state.recall.left -= 1;
-        if (state.recall.left <= 0) {
-            if (state.timer)
-                clearInterval(state.timer);
-            state.recall = null;
-        }
-        render();
-    }, 1000);
-}
-async function digestShort(text) {
-    if (!crypto.subtle)
-        return 'digest-local';
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return Array.from(new Uint8Array(buf))
-        .slice(0, 4)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-}
-async function queueAction(kind, title, payloadText) {
-    const item = { id: `q_${Date.now()}`, kind, title, state: 'pending', digestShort: await digestShort(payloadText) };
-    state.queue.unshift(item);
-    startRecall(title, () => {
-        state.queue = state.queue.filter((x) => x.id !== item.id);
-    });
-    void apiJson('/api/triage', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, title, payloadText }) });
-    render();
-}
-function act(name) {
-    const cur = state.hand[state.sel];
-    if (name === 'seal' && cur) {
-        const removed = state.hand.splice(state.sel, 1)[0];
-        state.sel = Math.min(state.sel, Math.max(0, state.hand.length - 1));
-        state.spire.clarity_xp += 25;
-        state.handClears += 1;
-        startRecall(`Seal ${removed.subject}`, () => {
-            state.hand.splice(state.sel, 0, removed);
-            state.spire.clarity_xp -= 25;
-            state.handClears = Math.max(0, state.handClears - 1);
-        });
-        render();
-    }
-    else if (name === 'reply' && cur) {
-        void queueAction('reply', `Reply draft: ${cur.subject}`, `To: ${cur.from_addr}\nSubject: Re: ${cur.subject}`);
-    }
-    else if (name === 'chrono' && state.slots[0]) {
-        void queueAction('calendar', `Invite: ${formatSlotLabel(state.slots[0].startAt, state.slots[0].endAt)}`, `${cur ? cur.subject : 'Focus'} @ ${state.slots[0].startAt}`);
-    }
-    else if (name === 'scroll' && state.scrolls[0]) {
-        void queueAction('scroll', `Attach ${state.scrolls[0].name}`, `Scroll ${state.scrolls[0].name}`);
-    }
-    else if (name === 'cull') {
-        const before = state.hand.slice();
-        state.hand = state.hand.filter((c) => c.sender_class !== 'newsletter');
-        state.sel = 0;
-        state.spire.culls_count += 1;
-        state.spire.clarity_xp += 40;
-        startRecall('Cull Storm Sweep', () => {
-            state.hand = before;
-            state.spire.culls_count -= 1;
-            state.spire.clarity_xp -= 40;
-        });
-        render();
-    }
-    else if (name === 'unsub' && cur) {
-        void queueAction('unsubscribe', `Unsubscribe proposal: ${cur.from_addr}`, `List-Unsubscribe target: ${cur.from_addr}`);
-    }
-}
-const COMMANDS = [
-    ['Seal card (E)', () => act('seal')],
-    ['Reply draft (R)', () => act('reply')],
-    ['Schedule Chrono slot (S)', () => act('chrono')],
-    ['Attach Drive Scroll (C)', () => act('scroll')],
-    ['Cull newsletter storm (F)', () => act('cull')],
-    ['Propose unsubscribe (U)', () => act('unsub')],
-    ['Recall undo (Z)', () => $('recallUndoBtn')?.click()],
-    ['Quiet Spire report', () => $('quietSpireBtn')?.click()],
-];
-function openPalette(q = '') {
-    const dlg = $('paletteDialog');
-    if (!dlg)
-        return;
-    const rows = COMMANDS.filter(([lbl]) => lbl.toLowerCase().includes(q.toLowerCase())).map(([lbl, fn]) => {
-        const b = el('button', 'hand-card', lbl);
-        b.type = 'button';
-        b.addEventListener('click', () => {
-            dlg.close();
-            fn();
-        });
-        return b;
-    });
-    $('paletteList').replaceChildren(...rows);
-    if (!dlg.open)
-        dlg.showModal();
-}
-$('toggleMotionBtn').addEventListener('click', () => {
-    const next = document.body.dataset['reducedMotion'] !== 'true';
-    document.body.dataset['reducedMotion'] = String(next);
-    $('toggleMotionBtn').setAttribute('aria-pressed', String(next));
-});
-$('toggleHudBtn').addEventListener('click', () => {
-    const next = document.body.dataset['hideHud'] !== 'true';
-    document.body.dataset['hideHud'] = String(next);
-    $('toggleHudBtn').setAttribute('aria-pressed', String(next));
-});
-$('recallUndoBtn').addEventListener('click', () => {
-    if (!state.recall)
-        return;
-    if (state.timer)
-        clearInterval(state.timer);
-    const fn = state.recall.undoFn;
-    state.recall = null;
-    fn();
-    render();
-});
-$('quietSpireBtn').addEventListener('click', () => {
-    $('quietSummary').textContent = `Rank: ${state.spire.rank_key} | XP: ${state.spire.clarity_xp} | Cleared: ${state.handClears} | Queued approvals: ${state.queue.length}`;
-    $('quietDetails').textContent = state.queue.map((q) => `- [${q.kind}] ${q.title} (${q.state})`).join('\n') || 'Inbox triage calm. Zero unapproved sends.';
-    $('quietDialog')?.showModal();
-});
-$('closeQuietBtn').addEventListener('click', () => $('quietDialog')?.close());
-$('paletteBtn').addEventListener('click', () => openPalette(''));
-$('paletteInput').addEventListener('input', (e) => openPalette(e.target.value));
-document.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset['act'])
-        act(b.dataset['act']);
+const act = (name) => void modals().then((m) => m.runAction(name, S, host));
+const openQuiet = () => void modals().then((m) => m.openQuietSpire({
+    rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears,
+    purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue,
 }));
+const openPal = (q = '') => void modals().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: openQuiet }, q));
+for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']]) {
+    $(id)?.addEventListener('click', () => {
+        const next = document.body.dataset[k] !== 'true';
+        document.body.dataset[k] = String(next);
+        $(id)?.setAttribute('aria-pressed', String(next));
+        if (k === 'reducedMotion')
+            render();
+    });
+}
+$('quietSpireBtn').onclick = openQuiet;
+$('closeQuietBtn').onclick = () => $('quietDialog')?.close();
+$('paletteBtn').onclick = () => openPal();
+$('paletteInput').oninput = (e) => openPal(e.target.value);
+$('recallUndoBtn').onclick = () => { if (!S.recall)
+    return; if (S.timer)
+    clearInterval(S.timer); const fn = S.recall.undo; S.recall = null; fn(); render(); };
+document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => { if (b.dataset['act'])
+    act(b.dataset['act']); }; });
+document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { if (b.dataset['tab'])
+    setTab(b.dataset['tab']); }; });
 document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        openPalette('');
+        openPal();
         return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey)
+    if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]'))
         return;
-    if ($('paletteDialog')?.open || $('quietDialog')?.open)
-        return;
-    const target = e.target;
-    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+    const tag = e.target?.tagName;
+    if (tag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag))
         return;
     const k = e.key.toLowerCase();
-    if (k === 'j') {
-        state.sel = Math.min(state.hand.length - 1, state.sel + 1);
+    if (k >= '1' && k <= '5') {
+        S.sel = Math.min(Math.max(0, S.hand.length - 1), Number(k) - 1);
         render();
     }
-    else if (k === 'k') {
-        state.sel = Math.max(0, state.sel - 1);
+    else if (k === 'j' || k === 'k') {
+        S.sel = Math.max(0, Math.min(Math.max(0, S.hand.length - 1), S.sel + (k === 'j' ? 1 : -1)));
         render();
     }
-    else if (k === 'e')
-        act('seal');
-    else if (k === 'r')
-        act('reply');
-    else if (k === 's')
-        act('chrono');
-    else if (k === 'c')
-        act('scroll');
-    else if (k === 'f')
-        act('cull');
-    else if (k === 'u')
-        act('unsub');
     else if (k === 'z')
         $('recallUndoBtn')?.click();
+    else if (ACT_KEYS[k])
+        act(ACT_KEYS[k]);
 });
 async function bootstrap() {
-    const [spire, hand, cal, scr, app] = await Promise.all([
-        apiJson('/api/spire'),
-        apiJson('/api/hand'),
-        apiJson('/api/calendar'),
-        apiJson('/api/scrolls'),
-        apiJson('/api/approvals'),
-    ]);
+    const [spire, hand, cal, contactsR, personaR, purityR, scr, app] = await Promise.all(['spire', 'hand', 'calendar', 'contacts', 'persona', 'deck-purity', 'scrolls', 'approvals'].map((p) => apiJson(`/api/${p}`)));
     if (!spire) {
         const { DEMO } = await import('./demo.js');
-        Object.assign(state, { ...DEMO, queue: [] });
+        Object.assign(S, { ...DEMO, jokers: [...DEMO.persona.activeJokers], queue: [] });
     }
-    if (spire && typeof spire.clarity_xp === 'number')
-        state.spire = spire;
-    if (hand && Array.isArray(hand.hand))
-        state.hand = hand.hand;
-    if (cal && Array.isArray(cal.events))
-        state.events = cal.events;
-    if (cal && Array.isArray(cal.slots) && cal.slots.length)
-        state.slots = cal.slots;
-    else if (state.slots.length === 0) {
-        state.slots = deriveOpenSlots(state.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+    if (typeof spire?.['clarity_xp'] === 'number')
+        S.spire = spire;
+    if (Array.isArray(hand?.['hand']))
+        S.hand = hand['hand'];
+    if (Array.isArray(cal?.['events']))
+        S.events = cal['events'];
+    if (Array.isArray(cal?.['slots']) && cal['slots'].length)
+        S.slots = cal['slots'];
+    else if (!S.slots.length)
+        S.slots = deriveOpenSlots(S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status })));
+    if (Array.isArray(contactsR?.['contacts']))
+        S.contacts = contactsR['contacts'].map((c) => ({ ...c, replyCount: c.replyCount ?? c.threadCount ?? 0 }));
+    const p = personaR?.['persona'];
+    if (p) {
+        if (typeof p['initiativesMd'] === 'string')
+            S.persona.initiatives = p['initiativesMd'].split(/\r?\n/).map((l) => l.replace(/^[-*]\s+/, '').trim()).filter(Boolean);
+        if (typeof p['styleAttunementPct'] === 'number')
+            S.persona.styleAttunementPct = p['styleAttunementPct'];
+        if (Array.isArray(p['activeJokers']) && p['activeJokers'].length)
+            S.jokers = p['activeJokers'].slice(0, 3);
+        if (Array.isArray(p['restDays']))
+            S.persona.restDays = p['restDays'];
     }
-    if (scr && Array.isArray(scr.scrolls))
-        state.scrolls = scr.scrolls;
-    if (app && Array.isArray(app.queue)) {
-        state.queue = app.queue.map((q) => ({
-            id: q.id,
-            kind: q.kind,
-            title: q.title,
-            state: q.state,
-            digestShort: String(q.digest_sha256 || '').slice(0, 8),
+    if (typeof purityR?.['deckPurityPct'] === 'number')
+        S.deckPurityPct = purityR['deckPurityPct'];
+    if (Array.isArray(scr?.['scrolls']))
+        S.scrolls = scr['scrolls'];
+    if (Array.isArray(app?.['queue'])) {
+        S.queue = app['queue'].map((q) => ({
+            id: q.id, kind: q.kind, title: q.title, state: q.state, digestShort: String(q.digest_sha256 || '').slice(0, 8),
         }));
     }
     render();
-    if (document.body.dataset['reducedMotion'] !== 'true' && !state.viewerLoaded) {
-        state.viewerLoaded = true;
-        import('./glb-viewer.js').then((m) => m.mountSpireCanvas($('spireCanvas'))).catch(() => { });
-    }
 }
 void bootstrap();
