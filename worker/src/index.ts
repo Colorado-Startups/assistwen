@@ -72,6 +72,52 @@ function forwardWithScope(request: Request, scope: string): Request {
   return new Request(request, { headers });
 }
 
+async function handleAuthorizeRoute(request: Request, env: Env, stub: SpireStub, u: URL): Promise<Response> {
+  if (request.method === 'GET') {
+    return stub.fetch(new Request(`${u.origin}/oauth/authorize${u.search}`, { method: 'GET', headers: request.headers }));
+  }
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+  const raw = await request.text();
+  let authorized = verifyBearerHeader(request.headers.get('authorization'), env.MCP_BEARER_TOKEN);
+  if (!authorized && ct.includes('application/x-www-form-urlencoded') && env.MCP_BEARER_TOKEN) {
+    const ownerToken = new URLSearchParams(raw).get('owner_token') ?? '';
+    if (ownerToken && constantTimeEqual(ownerToken, env.MCP_BEARER_TOKEN)) authorized = true;
+  }
+  if (!authorized) return json({ error: 'Owner authorization required' }, 401);
+  return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', headers: request.headers, body: raw }));
+}
+
+async function handleLinkProxyRoute(request: Request, env: Env, stub: SpireStub): Promise<Response> {
+  const sig = request.headers.get('x-assistwen-sig');
+  const ts = request.headers.get('x-assistwen-ts');
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const ok = await verifyLinkHmac(env.LINK_HMAC_SECRET, sig, ts, '');
+    return ok ? stub.fetch(request) : json({ error: 'Invalid or expired HMAC signature on /link' }, 401);
+  }
+  const rawBody = await request.text();
+  const ok = await verifyLinkHmac(env.LINK_HMAC_SECRET, sig, ts, rawBody);
+  if (!ok) return json({ error: 'Invalid or expired HMAC signature on /link' }, 401);
+  return stub.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: rawBody }));
+}
+
+async function handleMcpProxyRoute(request: Request, env: Env, stub: SpireStub, u: URL): Promise<Response> {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
+  }
+  const auth = await isAuthorizedRequest(request, env, stub, u.origin);
+  if (!auth.authorized) {
+    return new Response(JSON.stringify({ error: 'Bearer token required for /mcp' }), {
+      status: 401,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'www-authenticate': `Bearer resource_metadata="${u.origin}/.well-known/oauth-protected-resource"`,
+      },
+    });
+  }
+  return stub.fetch(forwardWithScope(request, auth.scope));
+}
+
 export async function scheduled(_controller: unknown, env: Env): Promise<void> {
   const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
   const stub = env.SPIRE.get(env.SPIRE.idFromName(spireName));
@@ -82,102 +128,30 @@ export default {
   scheduled,
   async fetch(request: Request, env: Env): Promise<Response> {
     const u = new URL(request.url);
-    const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
-    const stub = env.SPIRE.get(env.SPIRE.idFromName(spireName));
-    const upgradeHeader = (request.headers.get('upgrade') ?? '').toLowerCase();
+    const stub = env.SPIRE.get(env.SPIRE.idFromName(env.SPIRE_NAME?.trim() || 'assistwen-spire'));
 
     if (u.pathname === '/health') {
-      if (upgradeHeader === 'websocket') {
+      if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
         return json({ error: 'WebSocket upgrades must use signed /link' }, 403);
       }
       if (request.method === 'GET') return stub.fetch(request);
     }
-
-    if (u.pathname === '/.well-known/oauth-protected-resource') {
-      return json(oauthProtectedResourceMetadata(u.origin));
-    }
-    if (u.pathname === '/.well-known/oauth-authorization-server') {
-      return json(oauthAuthorizationServerMetadata(u.origin));
-    }
-    if (u.pathname === '/register') {
-      return stub.fetch(request);
-    }
-
-    if (u.pathname === '/authorize') {
-      if (request.method === 'GET') {
-        return stub.fetch(new Request(`${u.origin}/oauth/authorize${u.search}`, { method: 'GET', headers: request.headers }));
-      }
-      if (request.method !== 'POST') {
-        return json({ error: 'method_not_allowed' }, 405);
-      }
-      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
-      const raw = await request.text();
-      let authorized = verifyBearerHeader(request.headers.get('authorization'), env.MCP_BEARER_TOKEN);
-      if (!authorized && ct.includes('application/x-www-form-urlencoded') && env.MCP_BEARER_TOKEN) {
-        const params = new URLSearchParams(raw);
-        const ownerToken = params.get('owner_token') ?? '';
-        if (ownerToken && constantTimeEqual(ownerToken, env.MCP_BEARER_TOKEN)) {
-          authorized = true;
-        }
-      }
-      if (!authorized) {
-        return json({ error: 'Owner authorization required' }, 401);
-      }
-      return stub.fetch(new Request(`${u.origin}/oauth/authorize`, { method: 'POST', headers: request.headers, body: raw }));
-    }
-
+    if (u.pathname === '/.well-known/oauth-protected-resource') return json(oauthProtectedResourceMetadata(u.origin));
+    if (u.pathname === '/.well-known/oauth-authorization-server') return json(oauthAuthorizationServerMetadata(u.origin));
+    if (u.pathname === '/register') return stub.fetch(request);
+    if (u.pathname === '/authorize') return handleAuthorizeRoute(request, env, stub, u);
     if (u.pathname === '/token') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
-      const raw = await request.text();
-      return stub.fetch(new Request(`${u.origin}/oauth/token`, { method: 'POST', headers: request.headers, body: raw }));
+      return stub.fetch(new Request(`${u.origin}/oauth/token`, { method: 'POST', headers: request.headers, body: await request.text() }));
     }
-
-    if (u.pathname === '/link' || u.pathname.startsWith('/link/')) {
-      const sig = request.headers.get('x-assistwen-sig');
-      const ts = request.headers.get('x-assistwen-ts');
-      if (request.method === 'GET' || request.method === 'HEAD') {
-        const ok = await verifyLinkHmac(env.LINK_HMAC_SECRET, sig, ts, '');
-        if (!ok) return json({ error: 'Invalid or expired HMAC signature on /link' }, 401);
-        return stub.fetch(request);
-      }
-      const rawBody = await request.text();
-      const ok = await verifyLinkHmac(env.LINK_HMAC_SECRET, sig, ts, rawBody);
-      if (!ok) return json({ error: 'Invalid or expired HMAC signature on /link' }, 401);
-      return stub.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: rawBody }));
-    }
-
-    if (u.pathname === '/mcp') {
-      if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
-      }
-      const auth = await isAuthorizedRequest(request, env, stub, u.origin);
-      if (!auth.authorized) {
-        return new Response(JSON.stringify({ error: 'Bearer token required for /mcp' }), {
-          status: 401,
-          headers: {
-            'content-type': 'application/json; charset=utf-8',
-            'www-authenticate': `Bearer resource_metadata="${u.origin}/.well-known/oauth-protected-resource"`,
-          },
-        });
-      }
-      return stub.fetch(forwardWithScope(request, auth.scope));
-    }
-
+    if (u.pathname === '/link' || u.pathname.startsWith('/link/')) return handleLinkProxyRoute(request, env, stub);
+    if (u.pathname === '/mcp') return handleMcpProxyRoute(request, env, stub, u);
     if (u.pathname.startsWith('/api/')) {
       const auth = await isAuthorizedRequest(request, env, stub, u.origin);
-      if (!auth.authorized) {
-        return json({ error: 'Unauthorized' }, 401);
-      }
-      return stub.fetch(forwardWithScope(request, auth.scope));
+      return auth.authorized ? stub.fetch(forwardWithScope(request, auth.scope)) : json({ error: 'Unauthorized' }, 401);
     }
-
-    if (u.pathname === '/internal' || u.pathname.startsWith('/internal/')) {
-      return json({ error: 'Forbidden' }, 403);
-    }
-
-    if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
-    }
+    if (u.pathname === '/internal' || u.pathname.startsWith('/internal/')) return json({ error: 'Forbidden' }, 403);
+    if (env.ASSETS) return env.ASSETS.fetch(request);
     return json({ ok: true, service: 'assistwen-spire', mcp: `${u.origin}/mcp` });
   },
 };

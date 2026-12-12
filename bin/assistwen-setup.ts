@@ -140,6 +140,26 @@ export function buildNextSteps(vaultDir: string, mcpUrl: string | null): readonl
   ];
 }
 
+function syncTemplateEntry(
+  resolvedTarget: string,
+  tpl: TemplateEntry,
+  dryRun: boolean,
+  force: boolean,
+): SetupFileEntry {
+  assertNoSymlinkInRelativeChain(resolvedTarget, tpl.relativePath);
+  const destPath = path.join(resolvedTarget, tpl.relativePath);
+  if (fs.existsSync(destPath) && !force) {
+    return { relativePath: tpl.relativePath, targetPath: destPath, status: dryRun ? 'would-skip' : 'skipped' };
+  }
+  if (dryRun) {
+    return { relativePath: tpl.relativePath, targetPath: destPath, status: 'would-create' };
+  }
+  fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o755 });
+  assertNoSymlinkInRelativeChain(resolvedTarget, tpl.relativePath);
+  atomicWriteFile(destPath, fs.readFileSync(tpl.sourcePath));
+  return { relativePath: tpl.relativePath, targetPath: destPath, status: 'created' };
+}
+
 export function initBuyerVault(targetDir: string, options: SetupOptions = {}): SetupResult {
   if (!targetDir || !targetDir.trim()) {
     throw new Error('Vault directory path is required');
@@ -161,40 +181,7 @@ export function initBuyerVault(targetDir: string, options: SetupOptions = {}): S
     fs.mkdirSync(resolvedTarget, { recursive: true, mode: 0o755 });
   }
 
-  const files: SetupFileEntry[] = [];
-  for (const tpl of templates) {
-    assertNoSymlinkInRelativeChain(resolvedTarget, tpl.relativePath);
-    const destPath = path.join(resolvedTarget, tpl.relativePath);
-    const exists = fs.existsSync(destPath);
-
-    if (exists && !force) {
-      files.push({
-        relativePath: tpl.relativePath,
-        targetPath: destPath,
-        status: dryRun ? 'would-skip' : 'skipped',
-      });
-      continue;
-    }
-
-    if (dryRun) {
-      files.push({
-        relativePath: tpl.relativePath,
-        targetPath: destPath,
-        status: 'would-create',
-      });
-      continue;
-    }
-
-    fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o755 });
-    assertNoSymlinkInRelativeChain(resolvedTarget, tpl.relativePath);
-    const content = fs.readFileSync(tpl.sourcePath);
-    atomicWriteFile(destPath, content);
-    files.push({
-      relativePath: tpl.relativePath,
-      targetPath: destPath,
-      status: 'created',
-    });
-  }
+  const files = templates.map((tpl) => syncTemplateEntry(resolvedTarget, tpl, dryRun, force));
 
   return {
     ok: true,
@@ -215,6 +202,18 @@ interface ParsedCliArgs {
   help: boolean;
 }
 
+function readOptionValue(argv: readonly string[], index: number, flag: string): { value: string; nextIndex: number } {
+  const arg = argv[index] ?? '';
+  if (arg === flag) {
+    const next = argv[index + 1];
+    if (!next || next.startsWith('--')) throw new Error(`Missing value for ${flag}`);
+    return { value: next, nextIndex: index + 1 };
+  }
+  const val = arg.slice(flag.length + 1);
+  if (!val) throw new Error(`Missing value for ${flag}`);
+  return { value: val, nextIndex: index };
+}
+
 export function parseSetupArgs(argv: readonly string[]): ParsedCliArgs {
   const opts: ParsedCliArgs = {
     vaultDir: './assistwen-vault',
@@ -227,32 +226,18 @@ export function parseSetupArgs(argv: readonly string[]): ParsedCliArgs {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
-    if (arg === '--help' || arg === '-h') {
-      opts.help = true;
-    } else if (arg === '--dry-run') {
-      opts.dryRun = true;
-    } else if (arg === '--force') {
-      opts.force = true;
-    } else if (arg === '--json') {
-      opts.json = true;
-    } else if (arg === '--vault-dir') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('Missing value for --vault-dir');
-      opts.vaultDir = next;
-      i++;
-    } else if (arg.startsWith('--vault-dir=')) {
-      const val = arg.slice('--vault-dir='.length);
-      if (!val) throw new Error('Missing value for --vault-dir');
-      opts.vaultDir = val;
-    } else if (arg === '--worker-url') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('Missing value for --worker-url');
-      opts.workerUrl = next;
-      i++;
-    } else if (arg.startsWith('--worker-url=')) {
-      const val = arg.slice('--worker-url='.length);
-      if (!val) throw new Error('Missing value for --worker-url');
-      opts.workerUrl = val;
+    if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--force') opts.force = true;
+    else if (arg === '--json') opts.json = true;
+    else if (arg === '--vault-dir' || arg.startsWith('--vault-dir=')) {
+      const parsed = readOptionValue(argv, i, '--vault-dir');
+      opts.vaultDir = parsed.value;
+      i = parsed.nextIndex;
+    } else if (arg === '--worker-url' || arg.startsWith('--worker-url=')) {
+      const parsed = readOptionValue(argv, i, '--worker-url');
+      opts.workerUrl = parsed.value;
+      i = parsed.nextIndex;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }

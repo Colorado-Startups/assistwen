@@ -406,6 +406,43 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+async function dispatchToolCall(
+  sql: Sql,
+  id: unknown,
+  params: unknown,
+  scopes: ReadonlySet<string>,
+): Promise<Record<string, unknown>> {
+  if (!isPlainObject(params) || typeof params['name'] !== 'string') {
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } };
+  }
+  const rawArgs = params['arguments'] ?? {};
+  if (!isPlainObject(rawArgs)) {
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Tool arguments must be an object' } };
+  }
+  const entry = REGISTRY.find((t) => t.spec.name === params['name']);
+  if (!entry) {
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
+  }
+  const requiredScope = entry.spec.annotations.readOnlyHint ? 'assistwen:read' : 'assistwen:propose';
+  if (!scopes.has(requiredScope)) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32003, message: `Insufficient OAuth scope: ${requiredScope} required` },
+    };
+  }
+  try {
+    const result = await entry.handler(sql, rawArgs);
+    return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } };
+  } catch {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: { isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] },
+    };
+  }
+}
+
 async function dispatchSingle(
   sql: Sql,
   rpc: unknown,
@@ -430,54 +467,8 @@ async function dispatchSingle(
     };
   }
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
-  }
-  if (method === 'tools/call') {
-    const params = rpc['params'];
-    if (!isPlainObject(params) || typeof params['name'] !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } };
-    }
-    const rawArgs = params['arguments'] ?? {};
-    if (!isPlainObject(rawArgs)) {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Tool arguments must be an object' } };
-    }
-    const entry = REGISTRY.find((t) => t.spec.name === params['name']);
-    if (!entry) {
-      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
-    }
-    if (entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:read')) {
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:read required' },
-      };
-    }
-    if (!entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:propose')) {
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:propose required' },
-      };
-    }
-    try {
-      const result = await entry.handler(sql, rawArgs);
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
-      };
-    } catch {
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: {
-          isError: true,
-          content: [{ type: 'text', text: 'Invalid tool arguments or store state' }],
-        },
-      };
-    }
-  }
+  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
+  if (method === 'tools/call') return dispatchToolCall(sql, id, rpc['params'], scopes);
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 

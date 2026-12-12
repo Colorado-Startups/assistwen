@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Detects which legacy provider forwarded an incoming message before reaching the owner.
+
 /** Detect which legacy provider forwarded a message before landing in `accountId`. */
 export function detectOrigin(
   h: Record<string, string>,

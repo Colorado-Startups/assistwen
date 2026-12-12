@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Six-rule sender classifier plus behavioral promotion for prior owner replies.
+
 import type { ClassifyInput, SenderClass } from './types.ts';
 import { headerPresent, addressOf } from './headers.ts';
 

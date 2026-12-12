@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Opens and initializes the local Node SQLite database with FTS5 schema and action logging.
+
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';

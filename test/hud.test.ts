@@ -36,7 +36,9 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   const appJs = fs.readFileSync(path.join(PUBLIC_DIR, 'app.js'), 'utf8');
   const modalsJs = fs.readFileSync(path.join(PUBLIC_DIR, 'hud-modals.js'), 'utf8');
   const canvasJs = fs.readFileSync(path.join(PUBLIC_DIR, 'spire-canvas.js'), 'utf8');
+  const glbJs = fs.readFileSync(path.join(PUBLIC_DIR, 'glb-viewer.js'), 'utf8');
 
+  assert.match(html, /<meta\s+name="description"\s+content="[^"]{20,}"/i);
   assert.match(html, /Content-Security-Policy/i);
   assert.match(html, /Pause motion/);
   assert.match(html, /Hide Game HUD/);
@@ -77,6 +79,14 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   assert.doesNotMatch(renderBlock, /mountArenaTab/, 'render() must not remount active arena on 1s recall ticks');
 
   assert.match(canvasJs, /clearRect\(0,\s*0,\s*canvas\.width,\s*canvas\.height\)/);
+  assert.match(canvasJs, /238/);
+  assert.match(glbJs, /238/);
+
+  const bootBlock = appJs.slice(appJs.indexOf('async function bootstrap('));
+  const spireIdx = bootBlock.indexOf("'/api/spire'");
+  const demoIdx = bootBlock.indexOf('./demo.js');
+  const promiseAllIdx = bootBlock.indexOf('Promise.all(');
+  assert.ok(spireIdx > 0 && demoIdx > spireIdx && promiseAllIdx > demoIdx, 'bootstrap must probe /api/spire first and fall back to demo.js before Promise.all');
 
   for (const ep of ['spire', 'hand', 'calendar', 'contacts', 'persona', 'deck-purity', 'scrolls', 'approvals']) {
     assert.ok(appJs.includes(ep), `app.js missing bootstrap endpoint ${ep}`);
@@ -215,4 +225,25 @@ test('hud-modals.js Voice Gate, Style Attunement, honest Jokers, Cull Storm, and
   assert.equal(cullState.spire.clarity_xp, xpAfterFirstCull);
   assert.equal(cullState.spire.culls_count, 1);
   if (cullState.timer) clearInterval(cullState.timer);
+});
+
+test('all src/ and worker/src/ TypeScript files include SPDX header and 1-line purpose comment', () => {
+  const walkTs = (dir: string, out: string[] = []): string[] => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkTs(full, out);
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  };
+  for (const dir of ['src', 'worker/src']) {
+    for (const file of walkTs(path.resolve(dir))) {
+      const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(0, 4);
+      assert.ok(lines.some((l) => l.includes('SPDX-License-Identifier: Apache-2.0')), `Missing SPDX header in ${file}`);
+      assert.ok(
+        lines.some((l) => l.startsWith('// ') && !l.includes('SPDX-License-Identifier')),
+        `Missing 1-line purpose comment in ${file}`,
+      );
+    }
+  }
 });

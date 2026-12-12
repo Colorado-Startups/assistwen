@@ -114,6 +114,36 @@ export function computeMeetingLoad(
   };
 }
 
+function buildSlotCandidate(
+  cursor: number,
+  durMs: number,
+  startMs: number,
+  durationMinutes: number,
+  busyRanges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+  charter: FocusCharter,
+): (SlotChip & { readonly hitsFocus: boolean }) | null {
+  const slotEnd = cursor + durMs;
+  const d = new Date(cursor);
+  const hour = d.getUTCHours() + d.getUTCMinutes() / 60;
+  const endHour = hour + durationMinutes / 60;
+  if (hour < charter.workStartHourUtc || endHour > charter.workEndHourUtc) return null;
+  if (busyRanges.some((r) => overlaps(cursor, slotEnd, r.start, r.end))) return null;
+
+  const hitsFocus = charter.protectedBlocks.some((b) => overlaps(hour, endHour, b.startHourUtc, b.endHourUtc));
+  const startIso = d.toISOString();
+  const endIso = new Date(slotEnd).toISOString();
+  const decay = Math.min(500, Math.round((cursor - startMs) / (60 * 60_000)));
+  return {
+    id: `slot-${startIso}`,
+    startAt: startIso,
+    endAt: endIso,
+    label: `${startIso.slice(0, 10)} ${startIso.slice(11, 16)} ${charter.tzLabel}`,
+    tzLabel: charter.tzLabel,
+    score: (hitsFocus ? 200 : 1000) - decay,
+    hitsFocus,
+  };
+}
+
 /**
  * Suggests up to 3 conflict-free slot chips inside a target UTC window.
  * Protected FocusBlocks are strictly penalized below all non-focus slots across multi-day windows.
@@ -133,41 +163,15 @@ export function suggestThreeSlots(
 
   const bufferMs = charter.bufferMinutes * 60_000;
   const durMs = durationMinutes * 60_000;
-  const stepMs = 30 * 60_000;
-
   const busyRanges = events
     .filter((e) => e.busyStatus !== 'free' && e.busyStatus !== 'cancelled')
-    .map((e) => ({
-      start: Date.parse(e.startAt) - bufferMs,
-      end: Date.parse(e.endAt) + bufferMs,
-    }))
+    .map((e) => ({ start: Date.parse(e.startAt) - bufferMs, end: Date.parse(e.endAt) + bufferMs }))
     .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end));
 
   const candidates: Array<SlotChip & { readonly hitsFocus: boolean }> = [];
-  for (let cursor = startMs; cursor + durMs <= endMs; cursor += stepMs) {
-    const slotEnd = cursor + durMs;
-    const d = new Date(cursor);
-    const hour = d.getUTCHours() + d.getUTCMinutes() / 60;
-    const endHour = hour + durationMinutes / 60;
-    if (hour < charter.workStartHourUtc || endHour > charter.workEndHourUtc) continue;
-
-    if (busyRanges.some((r) => overlaps(cursor, slotEnd, r.start, r.end))) continue;
-    const hitsFocus = charter.protectedBlocks.some((b) => overlaps(hour, endHour, b.startHourUtc, b.endHourUtc));
-
-    const startIso = d.toISOString();
-    const endIso = new Date(slotEnd).toISOString();
-    const decay = Math.min(500, Math.round((cursor - startMs) / (60 * 60_000)));
-    const score = (hitsFocus ? 200 : 1000) - decay;
-    const hhmm = startIso.slice(11, 16);
-    candidates.push({
-      id: `slot-${startIso}`,
-      startAt: startIso,
-      endAt: endIso,
-      label: `${startIso.slice(0, 10)} ${hhmm} ${charter.tzLabel}`,
-      tzLabel: charter.tzLabel,
-      score,
-      hitsFocus,
-    });
+  for (let cursor = startMs; cursor + durMs <= endMs; cursor += 30 * 60_000) {
+    const candidate = buildSlotCandidate(cursor, durMs, startMs, durationMinutes, busyRanges, charter);
+    if (candidate) candidates.push(candidate);
   }
 
   return candidates

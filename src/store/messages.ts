@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portable SQLite store queries and upserts for messages, calendar, scrolls, contacts, and persona.
+
 import type { DB } from './db.ts';
 import type { Sql } from './sql.ts';
 import type { SenderClass } from '../classify/types.ts';

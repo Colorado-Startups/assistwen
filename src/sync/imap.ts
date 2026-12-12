@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bounded IMAP mailbox sync into local SQLite using read-only macOS Keychain credentials.
+
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import type { DB } from '../store/db.ts';

@@ -355,6 +355,172 @@ export class AssistwenSpire {
     );
   }
 
+  private syncMessagesBatch(accountId: string, rawMessages: unknown): number {
+    if (!Array.isArray(rawMessages)) return 0;
+    let count = 0;
+    for (const raw of rawMessages) {
+      if (!raw || typeof raw !== 'object') continue;
+      const m = raw as Record<string, unknown>;
+      const messageId = String(m['messageId'] ?? '');
+      if (!messageId) continue;
+      const subject = String(m['subject'] ?? '');
+      const threadKey = threadKeyFor(
+        typeof m['threadKey'] === 'string' && m['threadKey'].trim() ? m['threadKey'] : subject,
+      );
+      const rawBody = typeof m['bodyText'] === 'string' ? m['bodyText'] : null;
+      const bodyText = rawBody !== null && rawBody.length > MAX_BODY_CHARS
+        ? rawBody.slice(0, MAX_BODY_CHARS)
+        : rawBody;
+      this.sql.run(
+        `INSERT INTO messages (
+          account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder,
+          is_from_owner, body_text, attachment_names, sender_class
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (account_id, message_id, folder) DO UPDATE SET
+          sender_class = COALESCE(excluded.sender_class, messages.sender_class),
+          body_text = COALESCE(excluded.body_text, messages.body_text)`,
+        accountId,
+        messageId,
+        threadKey,
+        String(m['fromAddr'] ?? ''),
+        JSON.stringify(Array.isArray(m['toAddrs']) ? m['toAddrs'] : []),
+        subject,
+        typeof m['date'] === 'string' ? normalizeUtcIso(m['date']) : new Date().toISOString(),
+        String(m['folder'] ?? 'INBOX'),
+        m['isFromOwner'] ? 1 : 0,
+        bodyText,
+        JSON.stringify(Array.isArray(m['attachmentNames']) ? m['attachmentNames'] : []),
+        typeof m['senderClass'] === 'string' ? m['senderClass'] : null,
+      );
+      count += 1;
+    }
+    return count;
+  }
+
+  private syncRemovedMessages(accountId: string, removedIds: unknown): void {
+    if (!Array.isArray(removedIds)) return;
+    for (const rawId of removedIds) {
+      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      this.sql.run(
+        "UPDATE messages SET folder = 'Archive' WHERE account_id = ? AND message_id = ?",
+        accountId,
+        rawId.trim(),
+      );
+    }
+  }
+
+  private syncEventsBatch(
+    accountId: string,
+    rawEvents: unknown,
+    calWin: unknown,
+    defaultProvider: string,
+  ): number {
+    let count = 0;
+    const seenEventUids = new Set<string>();
+    if (Array.isArray(rawEvents)) {
+      for (const raw of rawEvents) {
+        if (!raw || typeof raw !== 'object') continue;
+        const ev = raw as Record<string, unknown>;
+        if (!ev['eventUid'] || !ev['startAt'] || !ev['endAt']) continue;
+        const eventUid = String(ev['eventUid']);
+        seenEventUids.add(eventUid);
+        upsertCalendarEvent(this.sql, {
+          accountId,
+          provider: (ev['provider'] as 'google' | 'microsoft' | 'icloud') ?? 'google',
+          eventUid,
+          title: String(ev['title'] ?? 'Busy'),
+          startAt: normalizeUtcIso(String(ev['startAt'])),
+          endAt: normalizeUtcIso(String(ev['endAt'])),
+          tz: typeof ev['tz'] === 'string' ? ev['tz'] : 'UTC',
+          ...(typeof ev['busyStatus'] === 'string' ? { busyStatus: ev['busyStatus'] } : {}),
+        });
+        count += 1;
+      }
+    }
+    if (calWin && typeof calWin === 'object' && !Array.isArray(calWin)) {
+      this.cancelMissingWindowEvents(accountId, calWin as Record<string, unknown>, defaultProvider, seenEventUids);
+    }
+    return count;
+  }
+
+  private cancelMissingWindowEvents(
+    accountId: string,
+    w: Record<string, unknown>,
+    defaultProvider: string,
+    seenEventUids: ReadonlySet<string>,
+  ): void {
+    if (typeof w['startAt'] !== 'string' || typeof w['endAt'] !== 'string') return;
+    const winProvider = typeof w['provider'] === 'string' ? w['provider'] : defaultProvider;
+    const existing = this.sql.all<{ event_uid: string }>(
+      `SELECT event_uid FROM calendar_events
+       WHERE account_id = ? AND provider = ? AND end_at > ? AND start_at < ? AND busy_status != 'cancelled'`,
+      accountId,
+      winProvider,
+      normalizeUtcIso(w['startAt']),
+      normalizeUtcIso(w['endAt']),
+    );
+    const nowStamp = new Date().toISOString();
+    for (const row of existing) {
+      if (!seenEventUids.has(row.event_uid)) {
+        this.sql.run(
+          `UPDATE calendar_events SET busy_status = 'cancelled', updated_at = ?
+           WHERE account_id = ? AND provider = ? AND event_uid = ?`,
+          nowStamp,
+          accountId,
+          winProvider,
+          row.event_uid,
+        );
+      }
+    }
+  }
+
+  private syncScrollsBatch(accountId: string, rawScrolls: unknown): number {
+    if (!Array.isArray(rawScrolls)) return 0;
+    let count = 0;
+    for (const raw of rawScrolls) {
+      if (!raw || typeof raw !== 'object') continue;
+      const sc = raw as Record<string, unknown>;
+      if (!sc['fileId'] || !sc['name']) continue;
+      upsertScrollManifest(this.sql, {
+        accountId,
+        provider: (sc['provider'] as 'google' | 'onedrive' | 'icloud' | 'local') ?? 'google',
+        fileId: String(sc['fileId']),
+        name: String(sc['name']),
+        mimeType: String(sc['mimeType'] ?? 'application/octet-stream'),
+        sizeBytes: typeof sc['sizeBytes'] === 'number' ? sc['sizeBytes'] : 0,
+        modifiedAt: typeof sc['modifiedAt'] === 'string' ? normalizeUtcIso(sc['modifiedAt']) : new Date().toISOString(),
+        sharedExternal: Boolean(sc['sharedExternal']),
+      });
+      count += 1;
+    }
+    return count;
+  }
+
+  private syncContactsBatch(defaultProvider: string, rawContacts: unknown): number {
+    if (!Array.isArray(rawContacts)) return 0;
+    let count = 0;
+    for (const raw of rawContacts) {
+      if (!raw || typeof raw !== 'object') continue;
+      const c = raw as Record<string, unknown>;
+      const email = typeof c['email'] === 'string' ? c['email'].trim().toLowerCase() : '';
+      if (!email || !email.includes('@')) continue;
+      const explicitDomain = typeof c['orgDomain'] === 'string' ? c['orgDomain'].trim().toLowerCase() : '';
+      upsertContact(this.sql, {
+        email,
+        name: typeof c['name'] === 'string' ? c['name'] : null,
+        orgDomain: explicitDomain || orgDomain(domainOf(email)),
+        vipTier: typeof c['vipTier'] === 'number' ? c['vipTier'] : 1,
+        ...(typeof c['responseSlaHours'] === 'number' ? { responseSlaHours: c['responseSlaHours'] } : {}),
+        ...(typeof c['threadCount'] === 'number' ? { threadCount: c['threadCount'] } : {}),
+        ...(typeof c['lastContactAt'] === 'string' ? { lastContactAt: c['lastContactAt'] } : {}),
+        provider: typeof c['provider'] === 'string' ? c['provider'] : defaultProvider,
+        ...(typeof c['notes'] === 'string' ? { notes: c['notes'] } : {}),
+      });
+      count += 1;
+    }
+    return count;
+  }
+
   private applySyncBatch(payload: Record<string, unknown>): {
     readonly syncedMessages: number;
     readonly syncedEvents: number;
@@ -380,151 +546,11 @@ export class AssistwenSpire {
         provider,
         new Date().toISOString(),
       );
-
-      if (Array.isArray(payload['messages'])) {
-        for (const raw of payload['messages']) {
-          if (!raw || typeof raw !== 'object') continue;
-          const m = raw as Record<string, unknown>;
-          const messageId = String(m['messageId'] ?? '');
-          const subject = String(m['subject'] ?? '');
-          if (!messageId) continue;
-          const threadKey = threadKeyFor(
-            typeof m['threadKey'] === 'string' && m['threadKey'].trim() ? m['threadKey'] : subject,
-          );
-          const rawBody = typeof m['bodyText'] === 'string' ? m['bodyText'] : null;
-          const bodyText = rawBody !== null && rawBody.length > MAX_BODY_CHARS
-            ? rawBody.slice(0, MAX_BODY_CHARS)
-            : rawBody;
-          this.sql.run(
-            `INSERT INTO messages (
-              account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder,
-              is_from_owner, body_text, attachment_names, sender_class
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (account_id, message_id, folder) DO UPDATE SET
-              sender_class = COALESCE(excluded.sender_class, messages.sender_class),
-              body_text = COALESCE(excluded.body_text, messages.body_text)`,
-            accountId,
-            messageId,
-            threadKey,
-            String(m['fromAddr'] ?? ''),
-            JSON.stringify(Array.isArray(m['toAddrs']) ? m['toAddrs'] : []),
-            subject,
-            typeof m['date'] === 'string' ? normalizeUtcIso(m['date']) : new Date().toISOString(),
-            String(m['folder'] ?? 'INBOX'),
-            m['isFromOwner'] ? 1 : 0,
-            bodyText,
-            JSON.stringify(Array.isArray(m['attachmentNames']) ? m['attachmentNames'] : []),
-            typeof m['senderClass'] === 'string' ? m['senderClass'] : null,
-          );
-          syncedMessages += 1;
-        }
-      }
-
-      if (Array.isArray(payload['removedMessageIds'])) {
-        for (const rawId of payload['removedMessageIds']) {
-          if (typeof rawId !== 'string' || !rawId.trim()) continue;
-          this.sql.run(
-            "UPDATE messages SET folder = 'Archive' WHERE account_id = ? AND message_id = ?",
-            accountId,
-            rawId.trim(),
-          );
-        }
-      }
-
-      const seenEventUids = new Set<string>();
-      if (Array.isArray(payload['events'])) {
-        for (const raw of payload['events']) {
-          if (!raw || typeof raw !== 'object') continue;
-          const ev = raw as Record<string, unknown>;
-          if (!ev['eventUid'] || !ev['startAt'] || !ev['endAt']) continue;
-          const eventUid = String(ev['eventUid']);
-          seenEventUids.add(eventUid);
-          upsertCalendarEvent(this.sql, {
-            accountId,
-            provider: (ev['provider'] as 'google' | 'microsoft' | 'icloud') ?? 'google',
-            eventUid,
-            title: String(ev['title'] ?? 'Busy'),
-            startAt: normalizeUtcIso(String(ev['startAt'])),
-            endAt: normalizeUtcIso(String(ev['endAt'])),
-            tz: typeof ev['tz'] === 'string' ? ev['tz'] : 'UTC',
-            ...(typeof ev['busyStatus'] === 'string' ? { busyStatus: ev['busyStatus'] } : {}),
-          });
-          syncedEvents += 1;
-        }
-      }
-
-      const calWin = payload['calendarSyncWindow'];
-      if (calWin && typeof calWin === 'object' && !Array.isArray(calWin)) {
-        const w = calWin as Record<string, unknown>;
-        if (typeof w['startAt'] === 'string' && typeof w['endAt'] === 'string') {
-          const winProvider = typeof w['provider'] === 'string' ? w['provider'] : provider;
-          const winStart = normalizeUtcIso(w['startAt']);
-          const winEnd = normalizeUtcIso(w['endAt']);
-          const existingEvents = this.sql.all<{ event_uid: string }>(
-            `SELECT event_uid FROM calendar_events
-             WHERE account_id = ? AND provider = ? AND end_at > ? AND start_at < ? AND busy_status != 'cancelled'`,
-            accountId,
-            winProvider,
-            winStart,
-            winEnd,
-          );
-          const nowStamp = new Date().toISOString();
-          for (const row of existingEvents) {
-            if (!seenEventUids.has(row.event_uid)) {
-              this.sql.run(
-                `UPDATE calendar_events SET busy_status = 'cancelled', updated_at = ?
-                 WHERE account_id = ? AND provider = ? AND event_uid = ?`,
-                nowStamp,
-                accountId,
-                winProvider,
-                row.event_uid,
-              );
-            }
-          }
-        }
-      }
-
-      if (Array.isArray(payload['scrolls'])) {
-        for (const raw of payload['scrolls']) {
-          if (!raw || typeof raw !== 'object') continue;
-          const sc = raw as Record<string, unknown>;
-          if (!sc['fileId'] || !sc['name']) continue;
-          upsertScrollManifest(this.sql, {
-            accountId,
-            provider: (sc['provider'] as 'google' | 'onedrive' | 'icloud' | 'local') ?? 'google',
-            fileId: String(sc['fileId']),
-            name: String(sc['name']),
-            mimeType: String(sc['mimeType'] ?? 'application/octet-stream'),
-            sizeBytes: typeof sc['sizeBytes'] === 'number' ? sc['sizeBytes'] : 0,
-            modifiedAt: typeof sc['modifiedAt'] === 'string' ? normalizeUtcIso(sc['modifiedAt']) : new Date().toISOString(),
-            sharedExternal: Boolean(sc['sharedExternal']),
-          });
-          syncedScrolls += 1;
-        }
-      }
-
-      if (Array.isArray(payload['contacts'])) {
-        for (const raw of payload['contacts']) {
-          if (!raw || typeof raw !== 'object') continue;
-          const c = raw as Record<string, unknown>;
-          const email = typeof c['email'] === 'string' ? c['email'].trim().toLowerCase() : '';
-          if (!email || !email.includes('@')) continue;
-          const explicitDomain = typeof c['orgDomain'] === 'string' ? c['orgDomain'].trim().toLowerCase() : '';
-          upsertContact(this.sql, {
-            email,
-            name: typeof c['name'] === 'string' ? c['name'] : null,
-            orgDomain: explicitDomain || orgDomain(domainOf(email)),
-            vipTier: typeof c['vipTier'] === 'number' ? c['vipTier'] : 1,
-            ...(typeof c['responseSlaHours'] === 'number' ? { responseSlaHours: c['responseSlaHours'] } : {}),
-            ...(typeof c['threadCount'] === 'number' ? { threadCount: c['threadCount'] } : {}),
-            ...(typeof c['lastContactAt'] === 'string' ? { lastContactAt: c['lastContactAt'] } : {}),
-            provider: typeof c['provider'] === 'string' ? c['provider'] : provider,
-            ...(typeof c['notes'] === 'string' ? { notes: c['notes'] } : {}),
-          });
-          syncedContacts += 1;
-        }
-      }
-
+      syncedMessages = this.syncMessagesBatch(accountId, payload['messages']);
+      this.syncRemovedMessages(accountId, payload['removedMessageIds']);
+      syncedEvents = this.syncEventsBatch(accountId, payload['events'], payload['calendarSyncWindow'], provider);
+      syncedScrolls = this.syncScrollsBatch(accountId, payload['scrolls']);
+      syncedContacts = this.syncContactsBatch(provider, payload['contacts']);
       this.compactOldMessages();
     });
 
@@ -589,187 +615,188 @@ export class AssistwenSpire {
     return true;
   }
 
-  private async runEdgeSync(): Promise<Record<string, unknown>> {
-    this.compactOldMessages();
-    const personaSynced = await this.syncGitHubVaultPersona();
-    const cfg = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
-    if (!cfg) {
-      return {
-        ok: true,
-        syncedMessages: 0,
-        skipped: 'no-provider-token',
-        ...(personaSynced ? { personaSynced: true } : {}),
-      };
-    }
-
-    const provider = cfg.provider === 'microsoft' ? 'microsoft' : 'google';
-    const refreshToken = (
-      provider === 'microsoft' ? this.env.MICROSOFT_REFRESH_TOKEN : this.env.GOOGLE_REFRESH_TOKEN
-    )?.trim() ?? '';
-    const clientSecret = (
-      provider === 'microsoft' ? this.env.MICROSOFT_CLIENT_SECRET : this.env.GOOGLE_CLIENT_SECRET
-    )?.trim() || undefined;
-
+  private async resolveEdgeBearer(cfg: ProviderSyncConfig, provider: 'google' | 'microsoft'): Promise<string> {
     const cachedValid =
       this.accessTokenCache !== null &&
       this.accessTokenCache.provider === provider &&
       Date.now() < this.accessTokenCache.expiresAtMs - 60_000;
+    if (cachedValid) return this.accessTokenCache!.token;
 
-    let bearer = cachedValid ? this.accessTokenCache!.token : '';
-    if (!bearer && refreshToken && cfg.clientId?.trim()) {
-      const refreshed = await refreshAccessToken(this.fetchFn, {
-        tokenUrl:
-          cfg.tokenUrl?.trim() ||
-          (provider === 'microsoft'
-            ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-            : 'https://oauth2.googleapis.com/token'),
-        allowedHosts: provider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS,
-        clientId: cfg.clientId.trim(),
-        ...(clientSecret ? { clientSecret } : {}),
-        refreshToken,
-      });
-      bearer = refreshed.accessToken;
-      this.accessTokenCache = {
-        provider,
-        token: refreshed.accessToken,
-        expiresAtMs: Date.now() + refreshed.expiresIn * 1000,
-      };
-    }
+    const refreshToken = (
+      provider === 'microsoft' ? this.env.MICROSOFT_REFRESH_TOKEN : this.env.GOOGLE_REFRESH_TOKEN
+    )?.trim() ?? '';
+    if (!refreshToken || !cfg.clientId?.trim()) return '';
 
-    if (!bearer) {
-      return {
-        ok: true,
-        syncedMessages: 0,
-        skipped: 'no-provider-token',
-        ...(personaSynced ? { personaSynced: true } : {}),
-      };
-    }
+    const clientSecret = (
+      provider === 'microsoft' ? this.env.MICROSOFT_CLIENT_SECRET : this.env.GOOGLE_CLIENT_SECRET
+    )?.trim() || undefined;
+    const refreshed = await refreshAccessToken(this.fetchFn, {
+      tokenUrl:
+        cfg.tokenUrl?.trim() ||
+        (provider === 'microsoft'
+          ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
+          : 'https://oauth2.googleapis.com/token'),
+      allowedHosts: provider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS,
+      clientId: cfg.clientId.trim(),
+      ...(clientSecret ? { clientSecret } : {}),
+      refreshToken,
+    });
+    this.accessTokenCache = {
+      provider,
+      token: refreshed.accessToken,
+      expiresAtMs: Date.now() + refreshed.expiresIn * 1000,
+    };
+    return refreshed.accessToken;
+  }
 
-    const maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(cfg.maxMessages ?? EDGE_SYNC_MAX_MESSAGES)));
-    const accountId = cfg.accountId?.trim() || 'primary';
-    let address = cfg.address?.trim().toLowerCase() || 'owner@example.com';
-    const nowIso = new Date().toISOString();
-    const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
-
-    if (provider === 'microsoft') {
-      const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink, maxMessages);
-      const removedMessageIds = delta.messages.filter((m) => m.removed && m.id).map((m) => m.id);
-      const messages = delta.messages
-        .filter((m) => !m.removed)
-        .map((m) => ({
-          messageId: m.id,
-          threadKey: m.conversationId || m.subject,
-          fromAddr: m.fromAddr,
-          toAddrs: m.toAddrs,
-          subject: m.subject,
-          date: m.receivedDateTime,
-          folder: 'INBOX',
-          isFromOwner: address ? m.fromAddr.toLowerCase() === address : false,
-          bodyText: m.bodyPreview,
-        }));
-      let events: Array<Record<string, unknown>> = [];
-      let calendarSynced = false;
-      try {
-        const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
-        calendarSynced = cal.length <= 20;
-        events = cal.slice(0, 20).map((ev) => ({
-          eventUid: ev.uid,
-          provider: 'microsoft',
-          title: ev.subject,
-          startAt: ev.startAt,
-          endAt: ev.endAt,
-          tz: ev.tz,
-          busyStatus: ev.busyStatus,
-        }));
-      } catch (err) {
-        if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
-      }
-      const batch = this.applySyncBatch({
-        accountId,
-        address,
+  private async runMicrosoftEdgeSync(
+    cfg: ProviderSyncConfig,
+    bearer: string,
+    accountId: string,
+    address: string,
+    maxMessages: number,
+    nowIso: string,
+    weekAheadIso: string,
+    personaSynced: boolean,
+  ): Promise<Record<string, unknown>> {
+    const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink, maxMessages);
+    const removedMessageIds = delta.messages.filter((m) => m.removed && m.id).map((m) => m.id);
+    const messages = delta.messages
+      .filter((m) => !m.removed)
+      .map((m) => ({
+        messageId: m.id,
+        threadKey: m.conversationId || m.subject,
+        fromAddr: m.fromAddr,
+        toAddrs: m.toAddrs,
+        subject: m.subject,
+        date: m.receivedDateTime,
+        folder: 'INBOX',
+        isFromOwner: address ? m.fromAddr.toLowerCase() === address : false,
+        bodyText: m.bodyPreview,
+      }));
+    let events: Array<Record<string, unknown>> = [];
+    let calendarSynced = false;
+    try {
+      const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
+      calendarSynced = cal.length <= 20;
+      events = cal.slice(0, 20).map((ev) => ({
+        eventUid: ev.uid,
         provider: 'microsoft',
-        messages,
-        removedMessageIds,
-        events,
-        ...(calendarSynced ? { calendarSyncWindow: { provider: 'microsoft', startAt: nowIso, endAt: weekAheadIso } } : {}),
-      });
-      if (delta.deltaLink) {
-        cfg.deltaLink = delta.deltaLink;
-        this.writeMetaJson('provider_sync_config', cfg);
-      }
-      return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
+        title: ev.subject,
+        startAt: ev.startAt,
+        endAt: ev.endAt,
+        tz: ev.tz,
+        busyStatus: ev.busyStatus,
+      }));
+    } catch (err) {
+      if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
     }
+    const batch = this.applySyncBatch({
+      accountId,
+      address,
+      provider: 'microsoft',
+      messages,
+      removedMessageIds,
+      events,
+      ...(calendarSynced ? { calendarSyncWindow: { provider: 'microsoft', startAt: nowIso, endAt: weekAheadIso } } : {}),
+    });
+    if (delta.deltaLink) {
+      cfg.deltaLink = delta.deltaLink;
+      this.writeMetaJson('provider_sync_config', cfg);
+    }
+    return { ok: true, provider: 'microsoft', ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
+  }
 
+  private async fetchGmailMessagesByIds(
+    bearer: string,
+    ids: readonly string[],
+  ): Promise<Awaited<ReturnType<typeof listGmailRecentMessages>>> {
+    const out: Awaited<ReturnType<typeof listGmailRecentMessages>> = [];
+    for (const id of ids) {
+      try {
+        out.push(await getGmailMessage(this.fetchFn, bearer, id));
+      } catch (err) {
+        if (!/HTTP 404/.test((err as Error).message)) throw err;
+      }
+    }
+    return out;
+  }
+
+  private async fetchGoogleFallbackMessages(
+    cfg: ProviderSyncConfig,
+    bearer: string,
+    maxMessages: number,
+    initialAddress: string,
+  ): Promise<{
+    rawMessages: Awaited<ReturnType<typeof listGmailRecentMessages>>;
+    address: string;
+    nextHistoryId: string | undefined;
+  }> {
+    const rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
+    let address = initialAddress;
+    let nextHistoryId: string | undefined;
+    try {
+      const profile = await fetchGoogleProfile(this.fetchFn, bearer);
+      if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
+      if (profile.historyId) nextHistoryId = profile.historyId;
+    } catch (err) {
+      if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
+    }
+    return { rawMessages, address, nextHistoryId };
+  }
+
+  private async fetchGmailBatchWithCursor(
+    cfg: ProviderSyncConfig,
+    bearer: string,
+    maxMessages: number,
+    initialAddress: string,
+  ): Promise<{
+    rawMessages: Awaited<ReturnType<typeof listGmailRecentMessages>>;
+    address: string;
+    nextHistoryId: string | undefined;
+    nextPendingIds: string[];
+  }> {
     const queuedIds = Array.isArray(cfg.pendingMessageIds)
       ? cfg.pendingMessageIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
       : [];
-    let nextHistoryId = cfg.historyId?.trim() || undefined;
-    let nextPendingIds = [...queuedIds];
-    let rawMessages: Awaited<ReturnType<typeof listGmailRecentMessages>> = [];
+    const currentHistoryId = cfg.historyId?.trim() || undefined;
 
     if (queuedIds.length > 0) {
-      const batchIds = queuedIds.slice(0, maxMessages);
-      nextPendingIds = queuedIds.slice(maxMessages);
-      for (const id of batchIds) {
-        try {
-          rawMessages.push(await getGmailMessage(this.fetchFn, bearer, id));
-        } catch (err) {
-          if (!/HTTP 404/.test((err as Error).message)) throw err;
-        }
-      }
-    } else if (nextHistoryId) {
+      const rawMessages = await this.fetchGmailMessagesByIds(bearer, queuedIds.slice(0, maxMessages));
+      return { rawMessages, address: initialAddress, nextHistoryId: currentHistoryId, nextPendingIds: queuedIds.slice(maxMessages) };
+    }
+    if (currentHistoryId) {
       try {
-        const hist = await listGmailHistory(this.fetchFn, bearer, nextHistoryId);
-        const batchIds = hist.messageIds.slice(0, maxMessages);
-        nextPendingIds = hist.messageIds.slice(maxMessages);
-        for (const id of batchIds) {
-          try {
-            rawMessages.push(await getGmailMessage(this.fetchFn, bearer, id));
-          } catch (err) {
-            if (!/HTTP 404/.test((err as Error).message)) throw err;
-          }
-        }
-        nextHistoryId = hist.nextHistoryId;
+        const hist = await listGmailHistory(this.fetchFn, bearer, currentHistoryId);
+        const rawMessages = await this.fetchGmailMessagesByIds(bearer, hist.messageIds.slice(0, maxMessages));
+        return {
+          rawMessages,
+          address: initialAddress,
+          nextHistoryId: hist.nextHistoryId,
+          nextPendingIds: hist.messageIds.slice(maxMessages),
+        };
       } catch (err) {
         if (!/HTTP 404/.test((err as Error).message)) throw err;
-        rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
-        nextPendingIds = [];
-        nextHistoryId = undefined;
-        try {
-          const profile = await fetchGoogleProfile(this.fetchFn, bearer);
-          if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
-          if (profile.historyId) nextHistoryId = profile.historyId;
-        } catch (profileErr) {
-          if (!/HTTP (403|404)/.test((profileErr as Error).message)) throw profileErr;
-        }
-      }
-    } else {
-      rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
-      try {
-        const profile = await fetchGoogleProfile(this.fetchFn, bearer);
-        if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
-        if (profile.historyId) nextHistoryId = profile.historyId;
-      } catch (err) {
-        if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
       }
     }
+    const fallback = await this.fetchGoogleFallbackMessages(cfg, bearer, maxMessages, initialAddress);
+    return { ...fallback, nextPendingIds: [] };
+  }
 
+  private mapGoogleRawMessages(
+    rawMessages: Awaited<ReturnType<typeof listGmailRecentMessages>>,
+    address: string,
+    maxMessages: number,
+  ): Array<Record<string, unknown>> {
     const ownerAddrs = address ? [address] : [];
-    const messages = rawMessages.slice(0, maxMessages).map((m) => {
+    return rawMessages.slice(0, maxMessages).map((m) => {
       const cleanFrom = addressOf(m.fromAddr);
-      const isFromOwner = ownerAddrs.includes(cleanFrom);
-      const headersMap: Record<string, string> = {
+      const headers: Record<string, string> = {
         to: m.toAddrs.join(', '),
         ...(m.listUnsubscribe ? { 'list-unsubscribe': m.listUnsubscribe } : {}),
         ...(m.listUnsubscribePost ? { 'list-unsubscribe-post': m.listUnsubscribePost } : {}),
         ...(m.listId ? { 'list-id': m.listId } : {}),
       };
-      const senderClass = classifySender({
-        headers: headersMap,
-        subject: m.subject,
-        fromAddr: cleanFrom,
-        ownAddresses: ownerAddrs,
-      });
       return {
         messageId: m.id,
         threadKey: m.subject || m.threadId,
@@ -778,26 +805,26 @@ export class AssistwenSpire {
         subject: m.subject,
         date: m.date,
         folder: 'INBOX',
-        isFromOwner,
+        isFromOwner: ownerAddrs.includes(cleanFrom),
         bodyText: m.bodyText,
         attachmentNames: m.attachmentNames,
-        senderClass,
+        senderClass: classifySender({ headers, subject: m.subject, fromAddr: cleanFrom, ownAddresses: ownerAddrs }),
       };
     });
+  }
 
+  private async fetchGoogleAuxData(
+    bearer: string,
+    nowIso: string,
+    weekAheadIso: string,
+  ): Promise<{ events: Array<Record<string, unknown>>; calendarSynced: boolean; contacts: Array<Record<string, unknown>> }> {
     let events: Array<Record<string, unknown>> = [];
     let calendarSynced = false;
     try {
       const calEvents = await listGoogleCalendarEvents(this.fetchFn, bearer, nowIso, weekAheadIso, { maxResults: 20 });
       calendarSynced = calEvents.length < 20;
       events = calEvents.map((ev) => ({
-        eventUid: ev.eventUid,
-        provider: 'google',
-        title: ev.title,
-        startAt: ev.startAt,
-        endAt: ev.endAt,
-        tz: ev.tz,
-        busyStatus: ev.busyStatus,
+        eventUid: ev.eventUid, provider: 'google', title: ev.title, startAt: ev.startAt, endAt: ev.endAt, tz: ev.tz, busyStatus: ev.busyStatus,
       }));
     } catch (err) {
       if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
@@ -807,20 +834,31 @@ export class AssistwenSpire {
     try {
       const googleContacts = await listGoogleContacts(this.fetchFn, bearer, 20);
       contacts = googleContacts.map((c) => ({
-        email: c.email,
-        name: c.name,
-        orgDomain: c.orgDomain,
-        vipTier: c.vipTier,
-        provider: 'google',
-        ...(c.notes ? { notes: c.notes } : {}),
+        email: c.email, name: c.name, orgDomain: c.orgDomain, vipTier: c.vipTier, provider: 'google', ...(c.notes ? { notes: c.notes } : {}),
       }));
     } catch (err) {
       if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
     }
+    return { events, calendarSynced, contacts };
+  }
+
+  private async runGoogleEdgeSync(
+    cfg: ProviderSyncConfig,
+    bearer: string,
+    accountId: string,
+    initialAddress: string,
+    maxMessages: number,
+    nowIso: string,
+    weekAheadIso: string,
+    personaSynced: boolean,
+  ): Promise<Record<string, unknown>> {
+    const fetched = await this.fetchGmailBatchWithCursor(cfg, bearer, maxMessages, initialAddress);
+    const messages = this.mapGoogleRawMessages(fetched.rawMessages, fetched.address, maxMessages);
+    const { events, calendarSynced, contacts } = await this.fetchGoogleAuxData(bearer, nowIso, weekAheadIso);
 
     const batch = this.applySyncBatch({
       accountId,
-      address,
+      address: fetched.address,
       provider: 'google',
       messages,
       events,
@@ -828,383 +866,329 @@ export class AssistwenSpire {
       ...(calendarSynced ? { calendarSyncWindow: { provider: 'google', startAt: nowIso, endAt: weekAheadIso } } : {}),
     });
 
-    const updatedCfg: ProviderSyncConfig = {
-      ...cfg,
-      address,
-    };
-    if (nextHistoryId) updatedCfg.historyId = nextHistoryId;
+    const updatedCfg: ProviderSyncConfig = { ...cfg, address: fetched.address };
+    if (fetched.nextHistoryId) updatedCfg.historyId = fetched.nextHistoryId;
     else delete updatedCfg.historyId;
-    if (nextPendingIds.length > 0) updatedCfg.pendingMessageIds = nextPendingIds;
+    if (fetched.nextPendingIds.length > 0) updatedCfg.pendingMessageIds = fetched.nextPendingIds;
     else delete updatedCfg.pendingMessageIds;
     this.writeMetaJson('provider_sync_config', updatedCfg);
 
-    return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
+    return { ok: true, provider: 'google', ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
   }
 
-  async fetch(request: Request): Promise<Response> {
-    const u = new URL(request.url);
-    const upgradeHeader = (request.headers.get('upgrade') ?? '').toLowerCase();
+  private async runEdgeSync(): Promise<Record<string, unknown>> {
+    this.compactOldMessages();
+    const personaSynced = await this.syncGitHubVaultPersona();
+    const cfg = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
+    if (!cfg) {
+      return { ok: true, syncedMessages: 0, skipped: 'no-provider-token', ...(personaSynced ? { personaSynced: true } : {}) };
+    }
+    const provider = cfg.provider === 'microsoft' ? 'microsoft' : 'google';
+    const bearer = await this.resolveEdgeBearer(cfg, provider);
+    if (!bearer) {
+      return { ok: true, syncedMessages: 0, skipped: 'no-provider-token', ...(personaSynced ? { personaSynced: true } : {}) };
+    }
+    const maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(cfg.maxMessages ?? EDGE_SYNC_MAX_MESSAGES)));
+    const accountId = cfg.accountId?.trim() || 'primary';
+    const address = cfg.address?.trim().toLowerCase() || 'owner@example.com';
+    const nowIso = new Date().toISOString();
+    const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
 
-    if (upgradeHeader === 'websocket') {
-      if (u.pathname !== '/link' && u.pathname !== '/link/ws') {
-        return json({ error: 'WebSocket upgrades allowed only on authenticated /link' }, 403);
+    if (provider === 'microsoft') {
+      return this.runMicrosoftEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced);
+    }
+    return this.runGoogleEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced);
+  }
+
+  private handleWebSocketUpgrade(u: URL): Response {
+    if (u.pathname !== '/link' && u.pathname !== '/link/ws') {
+      return json({ error: 'WebSocket upgrades allowed only on authenticated /link' }, 403);
+    }
+    if (this.wsFactory && typeof this.ctx.acceptWebSocket === 'function') {
+      const [client, server] = this.wsFactory.create();
+      this.ctx.acceptWebSocket(server);
+      if (this.wsFactory.createUpgradeResponse) {
+        return this.wsFactory.createUpgradeResponse(client);
       }
-      if (this.wsFactory && typeof this.ctx.acceptWebSocket === 'function') {
-        const [client, server] = this.wsFactory.create();
-        this.ctx.acceptWebSocket(server);
-        if (this.wsFactory.createUpgradeResponse) {
-          return this.wsFactory.createUpgradeResponse(client);
+      return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+    }
+    if (typeof (globalThis as Record<string, unknown>)['WebSocketPair'] === 'function') {
+      const PairCtor = (globalThis as Record<string, unknown>)['WebSocketPair'] as new () => [unknown, unknown];
+      const pair = new PairCtor();
+      this.ctx.acceptWebSocket?.(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+    }
+    return json({ error: 'WebSocketPair unavailable in test runtime' }, 501);
+  }
+
+  private async readJsonObject(
+    request: Request,
+    invalidShapeError: string,
+    includeOk = false,
+  ): Promise<{ readonly data: Record<string, unknown> } | { readonly error: Response }> {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return { error: json(includeOk ? { ok: false, error: 'invalid_json' } : { error: 'invalid_json' }, 400) };
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { error: json(includeOk ? { ok: false, error: invalidShapeError } : { error: invalidShapeError }, 400) };
+    }
+    return { data: body as Record<string, unknown> };
+  }
+
+  private async parseFormOrJsonFields(request: Request): Promise<{
+    readonly fields: Record<string, string | undefined>;
+    readonly isJsonBody: boolean;
+  } | null> {
+    const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+    const raw = await request.text();
+    const isJsonBody =
+      ct.includes('application/json') ||
+      (!ct.includes('application/x-www-form-urlencoded') && raw.trimStart().startsWith('{'));
+    try {
+      if (isJsonBody) {
+        const obj = JSON.parse(raw) as Record<string, unknown>;
+        const out: Record<string, string | undefined> = {};
+        for (const [k, v] of Object.entries(obj)) {
+          out[k] = typeof v === 'string' ? v : undefined;
         }
-        return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+        return { fields: out, isJsonBody: true };
       }
-      if (typeof (globalThis as Record<string, unknown>)['WebSocketPair'] === 'function') {
-        const PairCtor = (globalThis as Record<string, unknown>)['WebSocketPair'] as new () => [unknown, unknown];
-        const pair = new PairCtor();
-        this.ctx.acceptWebSocket?.(pair[1]);
-        return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+      const params = new URLSearchParams(raw);
+      const out: Record<string, string | undefined> = {};
+      for (const [k, v] of params.entries()) {
+        out[k] = v;
       }
-      return json({ error: 'WebSocketPair unavailable in test runtime' }, 501);
+      return { fields: out, isJsonBody: false };
+    } catch {
+      return null;
     }
+  }
 
-    if (u.pathname === '/health') {
-      return json({ ok: true, durableObject: 'AssistwenSpire', edge: 'cloudflare-free-workers' });
-    }
-
-    if (u.pathname === '/mcp') {
-      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
-      return handleMcpRequest(this.sql, request, scopes);
-    }
-
-    if (u.pathname === '/register' && request.method === 'POST') {
-      try {
-        const client = registerDcrClient(await request.json());
-        this.saveDcrClient(client);
-        return json({
-          client_id: client.clientId,
-          client_name: client.clientName,
-          redirect_uris: client.redirectUris,
-          token_endpoint_auth_method: 'none',
-        }, 201);
-      } catch {
-        return json({ error: 'invalid_client_metadata', error_description: 'Invalid OAuth client registration metadata' }, 400);
-      }
-    }
-
-    if (u.pathname === '/oauth/authorize' && request.method === 'GET') {
-      const clientId = u.searchParams.get('client_id') ?? '';
-      const redirectUri = u.searchParams.get('redirect_uri') ?? '';
-      const codeChallenge = u.searchParams.get('code_challenge') ?? '';
-      const codeChallengeMethod = u.searchParams.get('code_challenge_method') ?? 'S256';
-      const responseType = u.searchParams.get('response_type');
-      const state = u.searchParams.get('state') ?? '';
-      const rawScope = u.searchParams.get('scope') ?? undefined;
-
-      const registered = clientId ? this.getDcrClient(clientId) : null;
-      if (
-        !registered ||
-        !redirectUri ||
-        !registered.redirectUris.includes(redirectUri) ||
-        !codeChallenge ||
-        codeChallengeMethod !== 'S256' ||
-        (responseType !== null && responseType !== 'code')
-      ) {
-        return json({ error: 'invalid_request' }, 400);
-      }
-
-      const scope = parseValidatedScope(rawScope);
-      if (!scope) {
-        return json({ error: 'invalid_scope' }, 400);
-      }
-
-      return renderAuthorizeHtml({
-        clientName: registered.clientName,
-        clientId: registered.clientId,
-        redirectUri,
-        codeChallenge,
-        codeChallengeMethod,
-        state,
-        scope,
-      });
-    }
-
-    if (u.pathname === '/oauth/authorize' && request.method === 'POST') {
-      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
-      const raw = await request.text();
-      let clientId: string | undefined;
-      let redirectUri: string | undefined;
-      let codeChallenge: string | undefined;
-      let codeChallengeMethod: string | undefined;
-      let state: string | undefined;
-      let scope: string | undefined;
-      let isJsonBody = false;
-
-      try {
-        if (
-          ct.includes('application/json') ||
-          (!ct.includes('application/x-www-form-urlencoded') && raw.trimStart().startsWith('{'))
-        ) {
-          isJsonBody = true;
-          const obj = JSON.parse(raw) as Record<string, unknown>;
-          const str = (k1: string, k2?: string): string | undefined => {
-            const v = obj[k1] ?? (k2 ? obj[k2] : undefined);
-            return typeof v === 'string' ? v : undefined;
-          };
-          clientId = str('client_id', 'clientId');
-          redirectUri = str('redirect_uri', 'redirectUri');
-          codeChallenge = str('code_challenge', 'codeChallenge');
-          codeChallengeMethod = str('code_challenge_method', 'codeChallengeMethod');
-          state = str('state');
-          scope = str('scope');
-        } else {
-          const params = new URLSearchParams(raw);
-          clientId = params.get('client_id') ?? params.get('clientId') ?? undefined;
-          redirectUri = params.get('redirect_uri') ?? params.get('redirectUri') ?? undefined;
-          codeChallenge = params.get('code_challenge') ?? params.get('codeChallenge') ?? undefined;
-          codeChallengeMethod = params.get('code_challenge_method') ?? params.get('codeChallengeMethod') ?? undefined;
-          state = params.get('state') ?? undefined;
-          scope = params.get('scope') ?? undefined;
-        }
-      } catch {
-        return json({ error: 'invalid_request' }, 400);
-      }
-
-      const registered = clientId ? this.getDcrClient(clientId) : null;
-      if (
-        !registered ||
-        !redirectUri ||
-        !registered.redirectUris.includes(redirectUri) ||
-        !codeChallenge ||
-        (codeChallengeMethod && codeChallengeMethod !== 'S256')
-      ) {
-        return json({ error: 'invalid_request' }, 400);
-      }
-      const validatedScope = parseValidatedScope(scope);
-      if (!validatedScope) {
-        return json({ error: 'invalid_scope' }, 400);
-      }
-      const rand = new Uint8Array(18);
-      crypto.getRandomValues(rand);
-      const code = 'asto_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
-      this.issueAuthCode({
-        code,
-        clientId: registered.clientId,
-        redirectUri,
-        codeChallenge,
-        scope: validatedScope,
-        expiresAtMs: Date.now() + 300_000,
-      });
-      const redirect = new URL(redirectUri);
-      redirect.searchParams.set('code', code);
-      if (state) redirect.searchParams.set('state', state);
-
-      const accept = (request.headers.get('accept') ?? '').toLowerCase();
-      if (isJsonBody && accept.includes('application/json')) {
-        return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
-      }
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: redirect.toString(),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        },
-      });
-    }
-
-    if (u.pathname === '/oauth/token' && request.method === 'POST') {
-      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
-      const raw = await request.text();
-      let grantType: string | undefined;
-      let code: string | undefined;
-      let clientId: string | undefined;
-      let redirectUri: string | undefined;
-      let codeVerifier: string | undefined;
-
-      try {
-        if (ct.includes('application/json') || raw.trimStart().startsWith('{')) {
-          const obj = JSON.parse(raw) as Record<string, unknown>;
-          grantType = typeof obj['grant_type'] === 'string' ? obj['grant_type'] : undefined;
-          code = typeof obj['code'] === 'string' ? obj['code'] : undefined;
-          clientId = typeof obj['client_id'] === 'string' ? obj['client_id'] : undefined;
-          redirectUri = typeof obj['redirect_uri'] === 'string' ? obj['redirect_uri'] : undefined;
-          codeVerifier = typeof obj['code_verifier'] === 'string' ? obj['code_verifier'] : undefined;
-        } else {
-          const params = new URLSearchParams(raw);
-          grantType = params.get('grant_type') ?? undefined;
-          code = params.get('code') ?? undefined;
-          clientId = params.get('client_id') ?? undefined;
-          redirectUri = params.get('redirect_uri') ?? undefined;
-          codeVerifier = params.get('code_verifier') ?? undefined;
-        }
-      } catch {
-        return json({ error: 'invalid_request' }, 400);
-      }
-
-      if (grantType !== 'authorization_code' || !code || !clientId || !redirectUri || !codeVerifier) {
-        return json({ error: 'invalid_request' }, 400);
-      }
-      const record = this.consumeAuthCode(code);
-      if (!record) return json({ error: 'invalid_grant' }, 400);
-      const valid = await verifyPkceCodeExchange(record, {
-        clientId,
-        redirectUri,
-        codeVerifier,
-      });
-      if (!valid) return json({ error: 'invalid_grant' }, 400);
-      const accessToken = this.issueAccessToken(record.scope);
+  private async handleRegisterRoute(request: Request): Promise<Response> {
+    try {
+      const client = registerDcrClient(await request.json());
+      this.saveDcrClient(client);
       return json({
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: 3600,
-        scope: record.scope,
-      });
+        client_id: client.clientId,
+        client_name: client.clientName,
+        redirect_uris: client.redirectUris,
+        token_endpoint_auth_method: 'none',
+      }, 201);
+    } catch {
+      return json({ error: 'invalid_client_metadata', error_description: 'Invalid OAuth client registration metadata' }, 400);
     }
+  }
 
-    if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
-      const { token } = (await request.json()) as { token?: string };
-      if (typeof token !== 'string') return json({ valid: false });
-      const result = this.verifyAccessToken(token);
-      return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
+  private handleOAuthGetAuthorize(u: URL): Response {
+    const clientId = u.searchParams.get('client_id') ?? '';
+    const redirectUri = u.searchParams.get('redirect_uri') ?? '';
+    const codeChallenge = u.searchParams.get('code_challenge') ?? '';
+    const codeChallengeMethod = u.searchParams.get('code_challenge_method') ?? 'S256';
+    const responseType = u.searchParams.get('response_type');
+    const state = u.searchParams.get('state') ?? '';
+    const rawScope = u.searchParams.get('scope') ?? undefined;
+
+    const registered = clientId ? this.getDcrClient(clientId) : null;
+    if (
+      !registered ||
+      !redirectUri ||
+      !registered.redirectUris.includes(redirectUri) ||
+      !codeChallenge ||
+      codeChallengeMethod !== 'S256' ||
+      (responseType !== null && responseType !== 'code')
+    ) {
+      return json({ error: 'invalid_request' }, 400);
     }
+    const scope = parseValidatedScope(rawScope);
+    if (!scope) return json({ error: 'invalid_scope' }, 400);
 
-    if (u.pathname === '/internal/cron-sync' && request.method === 'POST') {
-      return json(await this.runEdgeSync());
+    return renderAuthorizeHtml({
+      clientName: registered.clientName,
+      clientId: registered.clientId,
+      redirectUri,
+      codeChallenge,
+      codeChallengeMethod,
+      state,
+      scope,
+    });
+  }
+
+  private async handleOAuthPostAuthorize(request: Request): Promise<Response> {
+    const parsed = await this.parseFormOrJsonFields(request);
+    if (!parsed) return json({ error: 'invalid_request' }, 400);
+    const { fields, isJsonBody } = parsed;
+    const clientId = fields['client_id'] ?? fields['clientId'];
+    const redirectUri = fields['redirect_uri'] ?? fields['redirectUri'];
+    const codeChallenge = fields['code_challenge'] ?? fields['codeChallenge'];
+    const codeChallengeMethod = fields['code_challenge_method'] ?? fields['codeChallengeMethod'];
+    const state = fields['state'];
+    const scope = fields['scope'];
+
+    const registered = clientId ? this.getDcrClient(clientId) : null;
+    if (
+      !registered ||
+      !redirectUri ||
+      !registered.redirectUris.includes(redirectUri) ||
+      !codeChallenge ||
+      (codeChallengeMethod && codeChallengeMethod !== 'S256')
+    ) {
+      return json({ error: 'invalid_request' }, 400);
     }
+    const validatedScope = parseValidatedScope(scope);
+    if (!validatedScope) return json({ error: 'invalid_scope' }, 400);
 
-    if (u.pathname === '/link/configure' && request.method === 'POST') {
-      let body: unknown;
+    const rand = new Uint8Array(18);
+    crypto.getRandomValues(rand);
+    const code = 'asto_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    this.issueAuthCode({
+      code,
+      clientId: registered.clientId,
+      redirectUri,
+      codeChallenge,
+      scope: validatedScope,
+      expiresAtMs: Date.now() + 300_000,
+    });
+    const redirect = new URL(redirectUri);
+    redirect.searchParams.set('code', code);
+    if (state) redirect.searchParams.set('state', state);
+
+    const accept = (request.headers.get('accept') ?? '').toLowerCase();
+    if (isJsonBody && accept.includes('application/json')) {
+      return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: redirect.toString(),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
+  private async handleOAuthToken(request: Request): Promise<Response> {
+    const parsed = await this.parseFormOrJsonFields(request);
+    if (!parsed) return json({ error: 'invalid_request' }, 400);
+    const { grant_type: grantType, code, client_id: clientId, redirect_uri: redirectUri, code_verifier: codeVerifier } = parsed.fields;
+    if (grantType !== 'authorization_code' || !code || !clientId || !redirectUri || !codeVerifier) {
+      return json({ error: 'invalid_request' }, 400);
+    }
+    const record = this.consumeAuthCode(code);
+    if (!record) return json({ error: 'invalid_grant' }, 400);
+    const valid = await verifyPkceCodeExchange(record, { clientId, redirectUri, codeVerifier });
+    if (!valid) return json({ error: 'invalid_grant' }, 400);
+    const accessToken = this.issueAccessToken(record.scope);
+    return json({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: record.scope });
+  }
+
+  private configureProviderSync(b: Record<string, unknown>): { configured: boolean; error?: Response } {
+    const keys = ['provider', 'clientId', 'accountId', 'address', 'tokenUrl', 'maxMessages'];
+    if (!keys.some((k) => b[k] !== undefined)) return { configured: false };
+    const prev = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
+    const rawProvider = b['provider'] ?? prev?.provider ?? 'google';
+    if (rawProvider !== 'google' && rawProvider !== 'microsoft') {
+      return { configured: false, error: json({ ok: false, error: 'invalid_provider' }, 400) };
+    }
+    const trimStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const accountId = trimStr(b['accountId']) ?? prev?.accountId ?? 'primary';
+    const address = trimStr(b['address'])?.toLowerCase() ?? prev?.address;
+    const clientId = trimStr(b['clientId']) ?? prev?.clientId;
+    const tokenUrl = trimStr(b['tokenUrl']) ?? prev?.tokenUrl;
+    if (tokenUrl) {
       try {
-        body = await request.json();
+        assertAllowedOrigin(tokenUrl, rawProvider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS);
       } catch {
-        return json({ ok: false, error: 'invalid_json' }, 400);
+        return { configured: false, error: json({ ok: false, error: 'invalid_token_url' }, 400) };
       }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ ok: false, error: 'invalid_config' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const nestedVault = b['githubVault'] && typeof b['githubVault'] === 'object' && !Array.isArray(b['githubVault'])
-        ? (b['githubVault'] as Record<string, unknown>)
-        : undefined;
-      for (const obj of nestedVault ? [b, nestedVault] : [b]) {
-        for (const k of Object.keys(obj)) {
-          if (SECRET_CONFIG_KEYS.has(k)) {
-            return json({ ok: false, error: `Secret field ${k} must be stored in Worker Env bindings, not SQLite meta` }, 400);
-          }
-        }
-      }
-
-      let providerConfigured = false;
-      if (
-        b['provider'] !== undefined ||
-        b['clientId'] !== undefined ||
-        b['accountId'] !== undefined ||
-        b['address'] !== undefined ||
-        b['tokenUrl'] !== undefined ||
-        b['maxMessages'] !== undefined
-      ) {
-        const prev = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
-        const rawProvider = b['provider'] ?? prev?.provider ?? 'google';
-        if (rawProvider !== 'google' && rawProvider !== 'microsoft') {
-          return json({ ok: false, error: 'invalid_provider' }, 400);
-        }
-        const accountId = typeof b['accountId'] === 'string' && b['accountId'].trim()
-          ? b['accountId'].trim()
-          : (prev?.accountId ?? 'primary');
-        const address = typeof b['address'] === 'string' && b['address'].trim()
-          ? b['address'].trim().toLowerCase()
-          : prev?.address;
-        const clientId = typeof b['clientId'] === 'string' && b['clientId'].trim()
-          ? b['clientId'].trim()
-          : prev?.clientId;
-        const tokenUrl = typeof b['tokenUrl'] === 'string' && b['tokenUrl'].trim()
-          ? b['tokenUrl'].trim()
-          : prev?.tokenUrl;
-        if (tokenUrl) {
-          try {
-            assertAllowedOrigin(tokenUrl, rawProvider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS);
-          } catch {
-            return json({ ok: false, error: 'invalid_token_url' }, 400);
-          }
-        }
-        let maxMessages = prev?.maxMessages;
-        if (b['maxMessages'] !== undefined) {
-          if (typeof b['maxMessages'] !== 'number' || !Number.isFinite(b['maxMessages'])) {
-            return json({ ok: false, error: 'invalid_max_messages' }, 400);
-          }
-          maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(b['maxMessages'])));
-        }
-        const sameTarget = prev && prev.provider === rawProvider && prev.accountId === accountId && !b['resetCursors'];
-        const nextCfg: ProviderSyncConfig = {
-          provider: rawProvider,
-          accountId,
-          ...(address ? { address } : {}),
-          ...(clientId ? { clientId } : {}),
-          ...(tokenUrl ? { tokenUrl } : {}),
-          ...(maxMessages !== undefined ? { maxMessages } : {}),
-          ...(sameTarget && prev?.historyId ? { historyId: prev.historyId } : {}),
-          ...(sameTarget && prev?.deltaLink ? { deltaLink: prev.deltaLink } : {}),
-          ...(sameTarget && prev?.pendingMessageIds ? { pendingMessageIds: prev.pendingMessageIds } : {}),
-        };
-        this.writeMetaJson('provider_sync_config', nextCfg);
-        providerConfigured = true;
-      }
-
-      let vaultConfigured = false;
-      const vSource = nestedVault ?? b;
-      if (
-        vSource['repo'] !== undefined ||
-        vSource['branch'] !== undefined ||
-        vSource['styleUrl'] !== undefined ||
-        vSource['initiativesUrl'] !== undefined
-      ) {
-        const nextVault: GitHubVaultConfig = {};
-        if (vSource['repo'] !== undefined) {
-          if (typeof vSource['repo'] !== 'string') return json({ ok: false, error: 'invalid_repo' }, 400);
-          try {
-            nextVault.repo = validateGitHubRepo(vSource['repo']);
-          } catch {
-            return json({ ok: false, error: 'invalid_repo' }, 400);
-          }
-        }
-        if (vSource['branch'] !== undefined) {
-          if (typeof vSource['branch'] !== 'string') return json({ ok: false, error: 'invalid_branch' }, 400);
-          try {
-            nextVault.branch = validateGitHubBranch(vSource['branch']);
-          } catch {
-            return json({ ok: false, error: 'invalid_branch' }, 400);
-          }
-        }
-        if (vSource['styleUrl'] !== undefined) {
-          if (typeof vSource['styleUrl'] !== 'string') return json({ ok: false, error: 'invalid_vault_url' }, 400);
-          try {
-            assertAllowedOrigin(vSource['styleUrl'].trim(), GITHUB_VAULT_ALLOWED_HOSTS);
-            nextVault.styleUrl = vSource['styleUrl'].trim();
-          } catch {
-            return json({ ok: false, error: 'invalid_vault_url' }, 400);
-          }
-        }
-        if (vSource['initiativesUrl'] !== undefined) {
-          if (typeof vSource['initiativesUrl'] !== 'string') return json({ ok: false, error: 'invalid_vault_url' }, 400);
-          try {
-            assertAllowedOrigin(vSource['initiativesUrl'].trim(), GITHUB_VAULT_ALLOWED_HOSTS);
-            nextVault.initiativesUrl = vSource['initiativesUrl'].trim();
-          } catch {
-            return json({ ok: false, error: 'invalid_vault_url' }, 400);
-          }
-        }
-        this.writeMetaJson('github_vault_config', nextVault);
-        vaultConfigured = true;
-      }
-
-      return json({ ok: true, providerConfigured, vaultConfigured });
     }
+    let maxMessages = prev?.maxMessages;
+    if (b['maxMessages'] !== undefined) {
+      if (typeof b['maxMessages'] !== 'number' || !Number.isFinite(b['maxMessages'])) {
+        return { configured: false, error: json({ ok: false, error: 'invalid_max_messages' }, 400) };
+      }
+      maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(b['maxMessages'])));
+    }
+    const sameTarget = prev && prev.provider === rawProvider && prev.accountId === accountId && !b['resetCursors'];
+    const nextCfg: ProviderSyncConfig = {
+      provider: rawProvider,
+      accountId,
+      ...(address ? { address } : {}),
+      ...(clientId ? { clientId } : {}),
+      ...(tokenUrl ? { tokenUrl } : {}),
+      ...(maxMessages !== undefined ? { maxMessages } : {}),
+      ...(sameTarget && prev?.historyId ? { historyId: prev.historyId } : {}),
+      ...(sameTarget && prev?.deltaLink ? { deltaLink: prev.deltaLink } : {}),
+      ...(sameTarget && prev?.pendingMessageIds ? { pendingMessageIds: prev.pendingMessageIds } : {}),
+    };
+    this.writeMetaJson('provider_sync_config', nextCfg);
+    return { configured: true };
+  }
 
-    if (u.pathname === '/link/sync' && request.method === 'POST') {
+  private configureGitHubVault(vSource: Record<string, unknown>): { configured: boolean; error?: Response } {
+    const keys = ['repo', 'branch', 'styleUrl', 'initiativesUrl'];
+    if (!keys.some((k) => vSource[k] !== undefined)) return { configured: false };
+    const nextVault: GitHubVaultConfig = {};
+    const applyValidated = (field: 'repo' | 'branch' | 'styleUrl' | 'initiativesUrl', errCode: string, fn: (s: string) => string): Response | null => {
+      const val = vSource[field];
+      if (val === undefined) return null;
+      if (typeof val !== 'string') return json({ ok: false, error: errCode }, 400);
+      try {
+        nextVault[field] = fn(val);
+        return null;
+      } catch {
+        return json({ ok: false, error: errCode }, 400);
+      }
+    };
+    const err =
+      applyValidated('repo', 'invalid_repo', validateGitHubRepo) ??
+      applyValidated('branch', 'invalid_branch', validateGitHubBranch) ??
+      applyValidated('styleUrl', 'invalid_vault_url', (s) => {
+        const clean = s.trim();
+        assertAllowedOrigin(clean, GITHUB_VAULT_ALLOWED_HOSTS);
+        return clean;
+      }) ??
+      applyValidated('initiativesUrl', 'invalid_vault_url', (s) => {
+        const clean = s.trim();
+        assertAllowedOrigin(clean, GITHUB_VAULT_ALLOWED_HOSTS);
+        return clean;
+      });
+    if (err) return { configured: false, error: err };
+    this.writeMetaJson('github_vault_config', nextVault);
+    return { configured: true };
+  }
+
+  private async handleLinkConfigure(request: Request): Promise<Response> {
+    const parsed = await this.readJsonObject(request, 'invalid_config', true);
+    if ('error' in parsed) return parsed.error;
+    const b = parsed.data;
+    const nestedVault = b['githubVault'] && typeof b['githubVault'] === 'object' && !Array.isArray(b['githubVault'])
+      ? (b['githubVault'] as Record<string, unknown>)
+      : undefined;
+    for (const obj of nestedVault ? [b, nestedVault] : [b]) {
+      for (const k of Object.keys(obj)) {
+        if (SECRET_CONFIG_KEYS.has(k)) {
+          return json({ ok: false, error: `Secret field ${k} must be stored in Worker Env bindings, not SQLite meta` }, 400);
+        }
+      }
+    }
+    const providerRes = this.configureProviderSync(b);
+    if (providerRes.error) return providerRes.error;
+    const vaultRes = this.configureGitHubVault(nestedVault ?? b);
+    if (vaultRes.error) return vaultRes.error;
+    return json({ ok: true, providerConfigured: providerRes.configured, vaultConfigured: vaultRes.configured });
+  }
+
+  private async handleLinkRoute(u: URL, request: Request): Promise<Response | null> {
+    if (request.method !== 'POST') return null;
+    if (u.pathname === '/link/configure') return this.handleLinkConfigure(request);
+    if (u.pathname === '/link/sync') {
       const payload = (await request.json()) as Record<string, unknown>;
       return json({ ok: true, ...this.applySyncBatch(payload) });
     }
-
-    if (u.pathname === '/link/publish' && request.method === 'POST') {
+    if (u.pathname === '/link/publish') {
       const item = (await request.json()) as {
         id: string;
         kind: 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
@@ -1215,13 +1199,8 @@ export class AssistwenSpire {
       enqueueApproval(this.sql, item);
       return json({ ok: true, id: item.id, state: 'pending' });
     }
-
-    if (u.pathname === '/link/decide' && request.method === 'POST') {
-      const body = (await request.json()) as {
-        id?: string;
-        digestSha256?: string;
-        state?: string;
-      };
+    if (u.pathname === '/link/decide') {
+      const body = (await request.json()) as { id?: string; digestSha256?: string; state?: string };
       if (
         typeof body.id !== 'string' ||
         typeof body.digestSha256 !== 'string' ||
@@ -1234,226 +1213,54 @@ export class AssistwenSpire {
       const ok = decideApproval(this.sql, body.id, body.digestSha256, typedState);
       return json({ ok, id: body.id, state: typedState }, ok ? 200 : 409);
     }
+    return null;
+  }
 
-    if (u.pathname.startsWith('/api/') && request.method === 'GET') {
-      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
-      if (!scopes.has('assistwen:read')) {
-        return json({ error: 'insufficient_scope' }, 403);
-      }
-    }
-
-    if (u.pathname.startsWith('/api/') && request.method === 'POST') {
-      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
-      if (!scopes.has('assistwen:propose')) {
-        return json({ error: 'insufficient_scope' }, 403);
-      }
-    }
-
-    if (u.pathname === '/api/spire' && request.method === 'GET') {
+  private handleApiGetRoute(u: URL): Response | null {
+    if (u.pathname === '/api/spire') {
       const prof = this.sql.all('SELECT clarity_xp, rank_key, streak_days, accuracy_shield, culls_count FROM game_profile WHERE id = 1')[0];
       return json(prof ?? {});
     }
-
-    if (u.pathname === '/api/hand' && request.method === 'GET') {
+    if (u.pathname === '/api/hand') {
       const cards = this.sql.all(
         "SELECT id, message_id, thread_key, from_addr, subject, date, sender_class, body_text FROM messages WHERE is_from_owner = 0 AND folder NOT IN ('Archive', 'Records') ORDER BY date DESC LIMIT 5",
       );
       return json({ hand: cards });
     }
-
-    if (u.pathname === '/api/calendar' && request.method === 'GET') {
+    if (u.pathname === '/api/calendar') {
       const events = this.sql.all<{
-        event_uid: string;
-        title: string;
-        start_at: string;
-        end_at: string;
-        busy_status: string;
-      }>(
-        'SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24',
-      );
+        event_uid: string; title: string; start_at: string; end_at: string; busy_status: string;
+      }>('SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24');
       const startMs = Date.now();
-      const winStart = new Date(startMs).toISOString();
-      const winEnd = new Date(startMs + 48 * 3_600_000).toISOString();
       const busy = events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
-      const slots = suggestThreeSlots(busy, winStart, winEnd, 30);
+      const slots = suggestThreeSlots(busy, new Date(startMs).toISOString(), new Date(startMs + 48 * 3_600_000).toISOString(), 30);
       return json({ events, slots });
     }
-
-    if (u.pathname === '/api/scrolls' && request.method === 'GET') {
-      const scrolls = this.sql.all(
-        'SELECT file_id, provider, name, shared_external, modified_at FROM scroll_manifests ORDER BY modified_at DESC LIMIT 20',
-      );
-      return json({ scrolls });
+    if (u.pathname === '/api/scrolls') {
+      return json({ scrolls: this.sql.all('SELECT file_id, provider, name, shared_external, modified_at FROM scroll_manifests ORDER BY modified_at DESC LIMIT 20') });
     }
-
-    if (u.pathname === '/api/approvals' && request.method === 'GET') {
-      const queue = this.sql.all(
-        'SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue ORDER BY created_at DESC LIMIT 20',
-      );
-      return json({ queue });
+    if (u.pathname === '/api/approvals') {
+      return json({ queue: this.sql.all('SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue ORDER BY created_at DESC LIMIT 20') });
     }
-
-    if (u.pathname === '/api/contacts' && request.method === 'GET') {
+    if (u.pathname === '/api/contacts') {
       const minVipRaw = u.searchParams.get('minVip');
       const limitRaw = u.searchParams.get('limit');
-      const minVip = minVipRaw !== null && Number.isFinite(Number(minVipRaw))
-        ? Math.max(0, Math.trunc(Number(minVipRaw)))
-        : 0;
-      const limit = limitRaw !== null && Number.isFinite(Number(limitRaw))
-        ? Math.min(100, Math.max(1, Math.trunc(Number(limitRaw))))
-        : 50;
+      const minVip = minVipRaw !== null && Number.isFinite(Number(minVipRaw)) ? Math.max(0, Math.trunc(Number(minVipRaw))) : 0;
+      const limit = limitRaw !== null && Number.isFinite(Number(limitRaw)) ? Math.min(100, Math.max(1, Math.trunc(Number(limitRaw)))) : 50;
       return json({ contacts: listVipContacts(this.sql, minVip, limit) });
     }
-
-    if (u.pathname === '/api/contacts' && request.method === 'POST') {
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: 'invalid_json' }, 400);
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ error: 'invalid_contact' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const rawAddr = typeof b['addr'] === 'string' ? b['addr'] : typeof b['email'] === 'string' ? b['email'] : '';
-      const email = rawAddr.trim().toLowerCase();
-      const at = email.lastIndexOf('@');
-      if (at < 1 || at === email.length - 1) {
-        return json({ error: 'invalid_contact' }, 400);
-      }
-      const vipRaw = b['vipTier'];
-      if (vipRaw !== undefined && (typeof vipRaw !== 'number' || !Number.isFinite(vipRaw) || vipRaw < 0 || vipRaw > 3)) {
-        return json({ error: 'invalid_contact' }, 400);
-      }
-      const existing = this.sql.all<{
-        name: string | null;
-        org_domain: string;
-        vip_tier: number;
-        response_sla_hours: number;
-        thread_count: number;
-        last_contact_at: string | null;
-        provider: string;
-        notes: string | null;
-      }>(
-        'SELECT name, org_domain, vip_tier, response_sla_hours, thread_count, last_contact_at, provider, notes FROM contacts WHERE email = ?',
-        email,
-      )[0];
-      const vipTier = vipRaw !== undefined ? Math.trunc(vipRaw) : (existing?.vip_tier ?? 0);
-      const orgDomain = typeof b['orgDomain'] === 'string' && b['orgDomain'].trim()
-        ? b['orgDomain'].trim().toLowerCase()
-        : (existing?.org_domain ?? email.slice(at + 1));
-      const name = typeof b['name'] === 'string' ? b['name'].trim() || null : (existing?.name ?? null);
-      const responseSlaHours = typeof b['responseSlaHours'] === 'number' && Number.isFinite(b['responseSlaHours']) && b['responseSlaHours'] > 0
-        ? Math.trunc(b['responseSlaHours'])
-        : (existing?.response_sla_hours ?? 24);
-      const notes = typeof b['notes'] === 'string' ? b['notes'] : (existing?.notes ?? null);
-      upsertContact(this.sql, {
-        email,
-        name,
-        orgDomain,
-        vipTier,
-        responseSlaHours,
-        threadCount: existing?.thread_count ?? 0,
-        lastContactAt: existing?.last_contact_at ?? null,
-        provider: existing?.provider ?? 'google',
-        notes,
-      });
-      return json({ ok: true, email, vipTier });
-    }
-
-    if (u.pathname === '/api/persona' && request.method === 'GET') {
+    if (u.pathname === '/api/persona') {
       const persona = getPersonaProfile(this.sql) ?? {
-        id: 1 as const,
-        initiativesMd: '',
-        styleMd: '',
-        standingReplies: {},
-        styleAttunementPct: 80,
-        activeJokers: ['dawn_shield'],
-        restDays: [],
-        updatedAt: new Date(0).toISOString(),
+        id: 1 as const, initiativesMd: '', styleMd: '', standingReplies: {},
+        styleAttunementPct: 80, activeJokers: ['dawn_shield'], restDays: [], updatedAt: new Date(0).toISOString(),
       };
       return json({ persona });
     }
-
-    if (u.pathname === '/api/persona' && request.method === 'POST') {
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: 'invalid_json' }, 400);
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ error: 'invalid_persona' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const input: {
-        initiativesMd?: string;
-        styleMd?: string;
-        standingReplies?: Record<string, string>;
-        styleAttunementPct?: number;
-        activeJokers?: string[];
-        restDays?: string[];
-      } = {};
-      if (b['initiativesMd'] !== undefined) {
-        if (typeof b['initiativesMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
-        input.initiativesMd = b['initiativesMd'];
-      }
-      if (b['styleMd'] !== undefined) {
-        if (typeof b['styleMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
-        input.styleMd = b['styleMd'];
-      }
-      if (b['styleAttunementPct'] !== undefined) {
-        if (typeof b['styleAttunementPct'] !== 'number' || !Number.isFinite(b['styleAttunementPct'])) {
-          return json({ error: 'invalid_persona' }, 400);
-        }
-        input.styleAttunementPct = b['styleAttunementPct'];
-      }
-      if (b['standingReplies'] !== undefined) {
-        if (!b['standingReplies'] || typeof b['standingReplies'] !== 'object' || Array.isArray(b['standingReplies'])) {
-          return json({ error: 'invalid_persona' }, 400);
-        }
-        const cleaned: Record<string, string> = {};
-        for (const [k, v] of Object.entries(b['standingReplies'] as Record<string, unknown>)) {
-          if (typeof v !== 'string') return json({ error: 'invalid_persona' }, 400);
-          cleaned[k] = v;
-        }
-        input.standingReplies = cleaned;
-      }
-      if (b['activeJokers'] !== undefined) {
-        if (!Array.isArray(b['activeJokers'])) return json({ error: 'invalid_jokers' }, 400);
-        const jokers: string[] = [];
-        for (const j of b['activeJokers']) {
-          if (typeof j !== 'string' || !VALID_JOKER_IDS.has(j)) return json({ error: 'invalid_jokers' }, 400);
-          if (!jokers.includes(j)) jokers.push(j);
-          if (jokers.length >= MAX_ACTIVE_JOKERS) break;
-        }
-        input.activeJokers = jokers;
-      }
-      if (b['restDays'] !== undefined) {
-        if (!Array.isArray(b['restDays'])) return json({ error: 'invalid_rest_days' }, 400);
-        const days: string[] = [];
-        for (const d of b['restDays']) {
-          if (typeof d !== 'string') return json({ error: 'invalid_rest_days' }, 400);
-          const clean = parseStrictIsoDate(d);
-          if (!clean) return json({ error: 'invalid_rest_days' }, 400);
-          if (!days.includes(clean)) days.push(clean);
-        }
-        input.restDays = days.sort();
-      }
-      upsertPersonaProfile(this.sql, input);
-      return json({ ok: true, persona: getPersonaProfile(this.sql) });
-    }
-
-    if (u.pathname === '/api/deck-purity' && request.method === 'GET') {
+    if (u.pathname === '/api/deck-purity') {
       const row = this.sql.all<{
-        total_count: number;
-        human_count: number | null;
-        newsletter_count: number | null;
-        automated_count: number | null;
+        total_count: number; human_count: number | null; newsletter_count: number | null; automated_count: number | null;
       }>(
-        `SELECT
-           COUNT(*) AS total_count,
+        `SELECT COUNT(*) AS total_count,
            SUM(CASE WHEN sender_class = 'personal' THEN 1 ELSE 0 END) AS human_count,
            SUM(CASE WHEN sender_class IN ('marketing', 'list') THEN 1 ELSE 0 END) AS newsletter_count,
            SUM(CASE WHEN sender_class IN ('transactional', 'notification', 'security') THEN 1 ELSE 0 END) AS automated_count
@@ -1463,116 +1270,218 @@ export class AssistwenSpire {
       const humanCount = row?.human_count ?? 0;
       const newsletterCount = row?.newsletter_count ?? 0;
       const automatedCount = row?.automated_count ?? 0;
-      const deckPurityPct = computeDeckPurity(humanCount, totalCount);
-      return json({ deckPurityPct, humanCount, newsletterCount, automatedCount, totalCount });
+      return json({ deckPurityPct: computeDeckPurity(humanCount, totalCount), humanCount, newsletterCount, automatedCount, totalCount });
     }
+    return null;
+  }
 
-    if (u.pathname === '/api/sync-now' && request.method === 'POST') {
-      return json(await this.runEdgeSync());
+  private parseActiveJokersList(rawList: unknown): string[] | null {
+    if (!Array.isArray(rawList)) return null;
+    const jokers: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string' || !VALID_JOKER_IDS.has(item)) return null;
+      if (!jokers.includes(item)) jokers.push(item);
+      if (jokers.length >= MAX_ACTIVE_JOKERS) break;
     }
+    return jokers;
+  }
 
-    if (u.pathname === '/api/jokers' && request.method === 'POST') {
-      let body: unknown;
+  private async handleApiPostContacts(request: Request): Promise<Response> {
+    const parsed = await this.readJsonObject(request, 'invalid_contact');
+    if ('error' in parsed) return parsed.error;
+    const b = parsed.data;
+    const rawAddr = typeof b['addr'] === 'string' ? b['addr'] : typeof b['email'] === 'string' ? b['email'] : '';
+    const email = rawAddr.trim().toLowerCase();
+    const at = email.lastIndexOf('@');
+    if (at < 1 || at === email.length - 1) return json({ error: 'invalid_contact' }, 400);
+    const vipRaw = b['vipTier'];
+    if (vipRaw !== undefined && (typeof vipRaw !== 'number' || !Number.isFinite(vipRaw) || vipRaw < 0 || vipRaw > 3)) {
+      return json({ error: 'invalid_contact' }, 400);
+    }
+    const existing = this.sql.all<{
+      name: string | null; org_domain: string; vip_tier: number; response_sla_hours: number;
+      thread_count: number; last_contact_at: string | null; provider: string; notes: string | null;
+    }>('SELECT name, org_domain, vip_tier, response_sla_hours, thread_count, last_contact_at, provider, notes FROM contacts WHERE email = ?', email)[0];
+    const vipTier = vipRaw !== undefined ? Math.trunc(vipRaw) : (existing?.vip_tier ?? 0);
+    const orgDomain = typeof b['orgDomain'] === 'string' && b['orgDomain'].trim()
+      ? b['orgDomain'].trim().toLowerCase()
+      : (existing?.org_domain ?? email.slice(at + 1));
+    const name = typeof b['name'] === 'string' ? b['name'].trim() || null : (existing?.name ?? null);
+    const responseSlaHours = typeof b['responseSlaHours'] === 'number' && Number.isFinite(b['responseSlaHours']) && b['responseSlaHours'] > 0
+      ? Math.trunc(b['responseSlaHours'])
+      : (existing?.response_sla_hours ?? 24);
+    const notes = typeof b['notes'] === 'string' ? b['notes'] : (existing?.notes ?? null);
+    upsertContact(this.sql, {
+      email, name, orgDomain, vipTier, responseSlaHours,
+      threadCount: existing?.thread_count ?? 0, lastContactAt: existing?.last_contact_at ?? null,
+      provider: existing?.provider ?? 'google', notes,
+    });
+    return json({ ok: true, email, vipTier });
+  }
+
+  private async handleApiPostPersona(request: Request): Promise<Response> {
+    const parsed = await this.readJsonObject(request, 'invalid_persona');
+    if ('error' in parsed) return parsed.error;
+    const b = parsed.data;
+    const input: {
+      initiativesMd?: string; styleMd?: string; standingReplies?: Record<string, string>;
+      styleAttunementPct?: number; activeJokers?: string[]; restDays?: string[];
+    } = {};
+    if (b['initiativesMd'] !== undefined) {
+      if (typeof b['initiativesMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
+      input.initiativesMd = b['initiativesMd'];
+    }
+    if (b['styleMd'] !== undefined) {
+      if (typeof b['styleMd'] !== 'string') return json({ error: 'invalid_persona' }, 400);
+      input.styleMd = b['styleMd'];
+    }
+    if (b['styleAttunementPct'] !== undefined) {
+      if (typeof b['styleAttunementPct'] !== 'number' || !Number.isFinite(b['styleAttunementPct'])) {
+        return json({ error: 'invalid_persona' }, 400);
+      }
+      input.styleAttunementPct = b['styleAttunementPct'];
+    }
+    if (b['standingReplies'] !== undefined) {
+      if (!b['standingReplies'] || typeof b['standingReplies'] !== 'object' || Array.isArray(b['standingReplies'])) {
+        return json({ error: 'invalid_persona' }, 400);
+      }
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(b['standingReplies'] as Record<string, unknown>)) {
+        if (typeof v !== 'string') return json({ error: 'invalid_persona' }, 400);
+        cleaned[k] = v;
+      }
+      input.standingReplies = cleaned;
+    }
+    if (b['activeJokers'] !== undefined) {
+      const jokers = this.parseActiveJokersList(b['activeJokers']);
+      if (!jokers) return json({ error: 'invalid_jokers' }, 400);
+      input.activeJokers = jokers;
+    }
+    if (b['restDays'] !== undefined) {
+      if (!Array.isArray(b['restDays'])) return json({ error: 'invalid_rest_days' }, 400);
+      const days: string[] = [];
+      for (const d of b['restDays']) {
+        const clean = typeof d === 'string' ? parseStrictIsoDate(d) : null;
+        if (!clean) return json({ error: 'invalid_rest_days' }, 400);
+        if (!days.includes(clean)) days.push(clean);
+      }
+      input.restDays = days.sort();
+    }
+    upsertPersonaProfile(this.sql, input);
+    return json({ ok: true, persona: getPersonaProfile(this.sql) });
+  }
+
+  private async handleApiPostJokers(request: Request): Promise<Response> {
+    const parsed = await this.readJsonObject(request, 'invalid_jokers');
+    if ('error' in parsed) return parsed.error;
+    const activeJokers = this.parseActiveJokersList(parsed.data['jokers'] ?? parsed.data['activeJokers']);
+    if (!activeJokers) return json({ error: 'invalid_jokers' }, 400);
+    upsertPersonaProfile(this.sql, { activeJokers });
+    this.writeMetaJson('active_jokers', activeJokers);
+    return json({ ok: true, activeJokers });
+  }
+
+  private async handleApiPostRestDay(request: Request): Promise<Response> {
+    let body: unknown = {};
+    const rawText = await request.text();
+    if (rawText.trim()) {
       try {
-        body = await request.json();
+        body = JSON.parse(rawText);
       } catch {
         return json({ error: 'invalid_json' }, 400);
       }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ error: 'invalid_jokers' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const rawList = b['jokers'] ?? b['activeJokers'];
-      if (!Array.isArray(rawList)) {
-        return json({ error: 'invalid_jokers' }, 400);
-      }
-      const activeJokers: string[] = [];
-      for (const item of rawList) {
-        if (typeof item !== 'string' || !VALID_JOKER_IDS.has(item)) {
-          return json({ error: 'invalid_jokers' }, 400);
-        }
-        if (!activeJokers.includes(item)) activeJokers.push(item);
-        if (activeJokers.length >= MAX_ACTIVE_JOKERS) break;
-      }
-      upsertPersonaProfile(this.sql, { activeJokers });
-      this.writeMetaJson('active_jokers', activeJokers);
-      return json({ ok: true, activeJokers });
     }
-
-    if (u.pathname === '/api/rest-day' && request.method === 'POST') {
-      let body: unknown = {};
-      const rawText = await request.text();
-      if (rawText.trim()) {
-        try {
-          body = JSON.parse(rawText);
-        } catch {
-          return json({ error: 'invalid_json' }, 400);
-        }
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ error: 'invalid_rest_day' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const rawDate = typeof b['date'] === 'string'
-        ? b['date']
-        : typeof b['isoDate'] === 'string'
-          ? b['isoDate']
-          : new Date().toISOString().slice(0, 10);
-      const day = parseStrictIsoDate(rawDate);
-      if (!day) {
-        return json({ error: 'invalid_rest_day' }, 400);
-      }
-      const action = b['action'];
-      const current = getPersonaProfile(this.sql)?.restDays ?? [];
-      const exists = current.includes(day);
-      let restDays: string[];
-      if (action === 'add') {
-        restDays = exists ? [...current] : [...current, day].sort();
-      } else if (action === 'remove') {
-        restDays = current.filter((d) => d !== day);
-      } else {
-        restDays = exists ? current.filter((d) => d !== day) : [...current, day].sort();
-      }
-      upsertPersonaProfile(this.sql, { restDays });
-      this.writeMetaJson('rest_days', restDays);
-      return json({ ok: true, date: day, restDays });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return json({ error: 'invalid_rest_day' }, 400);
     }
+    const b = body as Record<string, unknown>;
+    const rawDate = typeof b['date'] === 'string' ? b['date'] : typeof b['isoDate'] === 'string' ? b['isoDate'] : new Date().toISOString().slice(0, 10);
+    const day = parseStrictIsoDate(rawDate);
+    if (!day) return json({ error: 'invalid_rest_day' }, 400);
+    const action = b['action'];
+    const current = getPersonaProfile(this.sql)?.restDays ?? [];
+    const exists = current.includes(day);
+    const restDays = action === 'add'
+      ? (exists ? [...current] : [...current, day].sort())
+      : action === 'remove'
+        ? current.filter((d) => d !== day)
+        : (exists ? current.filter((d) => d !== day) : [...current, day].sort());
+    upsertPersonaProfile(this.sql, { restDays });
+    this.writeMetaJson('rest_days', restDays);
+    return json({ ok: true, date: day, restDays });
+  }
 
-    if (u.pathname === '/api/triage' && request.method === 'POST') {
+  private async handleApiPostTriage(request: Request): Promise<Response> {
+    const parsed = await this.readJsonObject(request, 'invalid_proposal');
+    if ('error' in parsed) return parsed.error;
+    const b = parsed.data;
+    const allowedKinds = new Set(['reply', 'calendar', 'unsubscribe', 'scroll']);
+    if (
+      typeof b['kind'] !== 'string' ||
+      !allowedKinds.has(b['kind']) ||
+      typeof b['title'] !== 'string' ||
+      !b['title'].trim() ||
+      typeof b['payloadText'] !== 'string' ||
+      !b['payloadText'].trim()
+    ) {
+      return json({ error: 'invalid_proposal' }, 400);
+    }
+    const id = `hud_${crypto.randomUUID()}`;
+    const payloadText = b['payloadText'];
+    const title = b['title'].trim().slice(0, 180);
+    const kind = b['kind'] as 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payloadText));
+    const digestSha256 = Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
+    enqueueApproval(this.sql, { id, kind, title, payloadText, digestSha256 });
+    return json({ ok: true, id, state: 'pending', digestSha256 });
+  }
+
+  private async handleApiPostRoute(u: URL, request: Request): Promise<Response | null> {
+    if (u.pathname === '/api/contacts') return this.handleApiPostContacts(request);
+    if (u.pathname === '/api/persona') return this.handleApiPostPersona(request);
+    if (u.pathname === '/api/sync-now') return json(await this.runEdgeSync());
+    if (u.pathname === '/api/jokers') return this.handleApiPostJokers(request);
+    if (u.pathname === '/api/rest-day') return this.handleApiPostRestDay(request);
+    if (u.pathname === '/api/triage') return this.handleApiPostTriage(request);
+    return null;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const u = new URL(request.url);
+    if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
+      return this.handleWebSocketUpgrade(u);
+    }
+    if (u.pathname === '/health') {
+      return json({ ok: true, durableObject: 'AssistwenSpire', edge: 'cloudflare-free-workers' });
+    }
+    if (u.pathname === '/mcp') {
+      return handleMcpRequest(this.sql, request, parseScopeSet(request.headers.get('x-assistwen-scope')));
+    }
+    if (u.pathname === '/register' && request.method === 'POST') return this.handleRegisterRoute(request);
+    if (u.pathname === '/oauth/authorize' && request.method === 'GET') return this.handleOAuthGetAuthorize(u);
+    if (u.pathname === '/oauth/authorize' && request.method === 'POST') return this.handleOAuthPostAuthorize(request);
+    if (u.pathname === '/oauth/token' && request.method === 'POST') return this.handleOAuthToken(request);
+    if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
+      const { token } = (await request.json()) as { token?: string };
+      if (typeof token !== 'string') return json({ valid: false });
+      const result = this.verifyAccessToken(token);
+      return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
+    }
+    if (u.pathname === '/internal/cron-sync' && request.method === 'POST') return json(await this.runEdgeSync());
+
+    const linkRes = await this.handleLinkRoute(u, request);
+    if (linkRes) return linkRes;
+
+    if (u.pathname.startsWith('/api/')) {
       const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
-      if (!scopes.has('assistwen:propose')) {
-        return json({ error: 'insufficient_scope' }, 403);
-      }
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: 'invalid_json' }, 400);
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ error: 'invalid_proposal' }, 400);
-      }
-      const b = body as Record<string, unknown>;
-      const allowedKinds = new Set(['reply', 'calendar', 'unsubscribe', 'scroll']);
-      if (
-        typeof b['kind'] !== 'string' ||
-        !allowedKinds.has(b['kind']) ||
-        typeof b['title'] !== 'string' ||
-        !b['title'].trim() ||
-        typeof b['payloadText'] !== 'string' ||
-        !b['payloadText'].trim()
-      ) {
-        return json({ error: 'invalid_proposal' }, 400);
-      }
-      const id = `hud_${crypto.randomUUID()}`;
-      const payloadText = b['payloadText'];
-      const title = b['title'].trim().slice(0, 180);
-      const kind = b['kind'] as 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
-      const raw = new TextEncoder().encode(payloadText);
-      const buf = await crypto.subtle.digest('SHA-256', raw);
-      const digestSha256 = Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
-      enqueueApproval(this.sql, { id, kind, title, payloadText, digestSha256 });
-      return json({ ok: true, id, state: 'pending', digestSha256 });
+      if (request.method === 'GET' && !scopes.has('assistwen:read')) return json({ error: 'insufficient_scope' }, 403);
+      if (request.method === 'POST' && !scopes.has('assistwen:propose')) return json({ error: 'insufficient_scope' }, 403);
+      const apiRes = request.method === 'GET'
+        ? this.handleApiGetRoute(u)
+        : request.method === 'POST'
+          ? await this.handleApiPostRoute(u, request)
+          : null;
+      if (apiRes) return apiRes;
     }
 
     return json({ error: 'Not found' }, 404);

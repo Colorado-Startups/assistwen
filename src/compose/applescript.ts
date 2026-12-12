@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Safe Apple Mail AppleScript bridge for quoting literals and opening draft reply windows.
+
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 

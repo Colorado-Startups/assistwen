@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Shared classification, unsubscribe tier, and coach move type definitions.
+
 export type SenderClass =
   | 'security' | 'marketing' | 'list'
   | 'transactional' | 'notification' | 'personal';
