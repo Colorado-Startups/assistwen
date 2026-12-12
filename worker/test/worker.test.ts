@@ -800,7 +800,8 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
         }),
       );
     }
-    if (u.includes('people.googleapis.com/v1/people/me/connections')) {
+    const parsed = new URL(u);
+    if (parsed.hostname === 'people.googleapis.com' && parsed.pathname === '/v1/people/me/connections') {
       return new Response(
         JSON.stringify({
           connections: [
@@ -1114,7 +1115,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
 test('Edge DO drains Gmail overflow queue, recovers from expired historyId 404, cancels missing calendar events, and archives @removed Microsoft items', async () => {
   const ctx = createMemoryDurableContext();
   const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
-  let phase: 'overflow' | 'expired404' | 'cancelled' = 'overflow';
+  let phase: 'overflow' | 'expired404' | 'cancelled' | 'truncated20' = 'overflow';
 
   const googleFetch = (async (input: string | URL | Request) => {
     const u = String(input);
@@ -1160,12 +1161,22 @@ test('Edge DO drains Gmail overflow queue, recovers from expired historyId 404, 
         }),
       );
     }
-    if (u.includes('/calendar/v3/calendars/primary/events?')) {
+    const parsed = new URL(u);
+    if (parsed.hostname === 'www.googleapis.com' && parsed.pathname === '/calendar/v3/calendars/primary/events') {
       if (phase === 'cancelled') {
         return new Response(JSON.stringify({ items: [] }));
       }
       const tomorrowStart = new Date(Date.now() + 24 * 3_600_000).toISOString();
       const tomorrowEnd = new Date(Date.now() + 25 * 3_600_000).toISOString();
+      if (phase === 'truncated20') {
+        const twentyItems = Array.from({ length: 20 }, (_, i) => ({
+          id: `ev-top-${i + 1}`,
+          summary: `Meeting ${i + 1}`,
+          start: { dateTime: tomorrowStart, timeZone: 'UTC' },
+          end: { dateTime: tomorrowEnd, timeZone: 'UTC' },
+        }));
+        return new Response(JSON.stringify({ items: twentyItems }));
+      }
       return new Response(
         JSON.stringify({
           items: [
@@ -1179,7 +1190,7 @@ test('Edge DO drains Gmail overflow queue, recovers from expired historyId 404, 
         }),
       );
     }
-    if (u.includes('people.googleapis.com')) {
+    if (parsed.hostname === 'people.googleapis.com') {
       return new Response(JSON.stringify({ connections: [] }));
     }
     return new Response('{}', { status: 404 });
@@ -1246,22 +1257,49 @@ test('Edge DO drains Gmail overflow queue, recovers from expired historyId 404, 
   )[0]!;
   assert.equal(cancelledRow.busy_status, 'cancelled');
 
-  // Microsoft @removed archives message without overwriting body_text
+  // 20-event (possibly truncated) Google Calendar response must NOT cancel existing stored event #21
+  const keepStart = new Date(Date.now() + 36 * 3_600_000).toISOString();
+  const keepEnd = new Date(Date.now() + 37 * 3_600_000).toISOString();
+  spire.sql.run(
+    `INSERT INTO calendar_events (account_id, provider, event_uid, title, start_at, end_at, tz, busy_status, attendees_json, updated_at)
+     VALUES (?, 'google', 'ev-keep-21', 'Stored Event 21', ?, ?, 'UTC', 'busy', '[]', ?)`,
+    'g-queue',
+    keepStart,
+    keepEnd,
+    new Date().toISOString(),
+  );
+  phase = 'truncated20';
+  await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+  const keptRow = spire.sql.all<{ busy_status: string }>(
+    "SELECT busy_status FROM calendar_events WHERE event_uid = 'ev-keep-21'",
+  )[0]!;
+  assert.equal(keptRow.busy_status, 'busy');
+
+  // Microsoft @removed archives message without overwriting body_text and respects maxpagesize without dropping page items
   const msCtx = createMemoryDurableContext();
-  const msFetch = (async (input: string | URL | Request) => {
-    const u = String(input);
-    if (u.includes('/oauth2/v2.0/token')) {
+  const preferHeaders: string[] = [];
+  const msFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const parsed = new URL(String(input));
+    if (parsed.hostname === 'login.microsoftonline.com' && parsed.pathname.endsWith('/oauth2/v2.0/token')) {
       return new Response(JSON.stringify({ access_token: 'ms-tok-1', expires_in: 3600 }));
     }
-    if (u.includes('/messages/delta')) {
+    if (parsed.hostname === 'graph.microsoft.com' && parsed.pathname.endsWith('/messages/delta')) {
+      const headers = new Headers(init?.headers);
+      const pref = headers.get('Prefer');
+      if (pref) preferHeaders.push(pref);
       return new Response(
         JSON.stringify({
-          value: [{ id: 'ms-del-1', '@removed': { reason: 'deleted' } }],
+          value: [
+            { id: 'ms-del-1', '@removed': { reason: 'deleted' } },
+            { id: 'ms-keep-1', conversationId: 'cv1', from: { emailAddress: { address: 'a@example.org' } }, subject: 'Keep 1', bodyPreview: 'B1' },
+            { id: 'ms-keep-2', conversationId: 'cv2', from: { emailAddress: { address: 'b@example.org' } }, subject: 'Keep 2', bodyPreview: 'B2' },
+            { id: 'ms-keep-3', conversationId: 'cv3', from: { emailAddress: { address: 'c@example.org' } }, subject: 'Keep 3', bodyPreview: 'B3' },
+          ],
           '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=done',
         }),
       );
     }
-    if (u.includes('/calendarView')) {
+    if (parsed.hostname === 'graph.microsoft.com' && parsed.pathname.endsWith('/calendarView')) {
       return new Response(JSON.stringify({ value: [] }));
     }
     return new Response('{}', { status: 404 });
@@ -1302,9 +1340,13 @@ test('Edge DO drains Gmail overflow queue, recovers from expired historyId 404, 
   msSpire.sql.run(
     'INSERT INTO meta (key, value) VALUES (?, ?)',
     'provider_sync_config',
-    JSON.stringify({ provider: 'microsoft', accountId: 'ms-1', address: 'owner@example.com', clientId: 'ms-cid' }),
+    JSON.stringify({ provider: 'microsoft', accountId: 'ms-1', address: 'owner@example.com', clientId: 'ms-cid', maxMessages: 2 }),
   );
-  await msSpire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+  const msSyncRes = (await (await msSpire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }))).json()) as {
+    syncedMessages: number;
+  };
+  assert.equal(preferHeaders[0], 'odata.maxpagesize=2');
+  assert.equal(msSyncRes.syncedMessages, 3);
   const archivedRow = msSpire.sql.all<{ folder: string; body_text: string }>(
     "SELECT folder, body_text FROM messages WHERE message_id = 'ms-del-1'",
   )[0]!;

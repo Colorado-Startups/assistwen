@@ -85,13 +85,14 @@ export async function fetchGraphInboxDelta(
   let deltaLink: string | null = null;
   const messages: GraphDeltaMessage[] = [];
   const cap = Math.max(1, Math.trunc(maxMessages));
+  const pageSize = Math.min(50, cap);
 
   for (let page = 0; page < 10 && nextUrl !== null && messages.length < cap; page += 1) {
     assertAllowedOrigin(nextUrl, MS_ALLOWED_HOSTS);
     const res = await fetchFn(nextUrl, {
       headers: {
         authorization: `Bearer ${bearer}`,
-        Prefer: 'odata.maxpagesize=50',
+        Prefer: `odata.maxpagesize=${pageSize}`,
       },
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),

@@ -158,7 +158,7 @@ test('Google profile, recent messages backfill, calendar events, and People VIP 
         }),
       );
     }
-    if (u.includes('people.googleapis.com/v1/people/me/connections')) {
+    if (new URL(u).hostname === 'people.googleapis.com' && new URL(u).pathname === '/v1/people/me/connections') {
       return new Response(
         JSON.stringify({
           connections: [

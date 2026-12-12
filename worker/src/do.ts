@@ -656,7 +656,6 @@ export class AssistwenSpire {
       const removedMessageIds = delta.messages.filter((m) => m.removed && m.id).map((m) => m.id);
       const messages = delta.messages
         .filter((m) => !m.removed)
-        .slice(0, maxMessages)
         .map((m) => ({
           messageId: m.id,
           threadKey: m.conversationId || m.subject,
@@ -672,7 +671,7 @@ export class AssistwenSpire {
       let calendarSynced = false;
       try {
         const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
-        calendarSynced = true;
+        calendarSynced = cal.length <= 20;
         events = cal.slice(0, 20).map((ev) => ({
           eventUid: ev.uid,
           provider: 'microsoft',
@@ -790,7 +789,7 @@ export class AssistwenSpire {
     let calendarSynced = false;
     try {
       const calEvents = await listGoogleCalendarEvents(this.fetchFn, bearer, nowIso, weekAheadIso, { maxResults: 20 });
-      calendarSynced = true;
+      calendarSynced = calEvents.length < 20;
       events = calEvents.map((ev) => ({
         eventUid: ev.eventUid,
         provider: 'google',
