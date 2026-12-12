@@ -505,3 +505,28 @@ test('style-quest.js ignores unknown culledAddrs in computeCullProgress and keep
   const rmBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Remove')[0];
   assert.match(rmBtn?.getAttribute('aria-label') ?? '', /Remove initiative Inbox Zero/);
 });
+
+test('chrono-grid.js expands UTC-midnight-crossing events across both day columns and sums Week View busyMinutes', async () => {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_DIR, 'chrono-grid.js')).href);
+
+  const model = mod.buildChronoGridModel({
+    events: [
+      {
+        id: 'midnight-wrap',
+        title: 'Late Release Window',
+        startAt: '2026-12-14T23:30:00Z',
+        endAt: '2026-12-15T01:30:00Z',
+      },
+    ],
+    slots: [],
+    focusCharters: [],
+    viewMode: 'week',
+  });
+
+  assert.deepEqual(model.days.map((d: { dayKey: string }) => d.dayKey), ['2026-12-14', '2026-12-15']);
+  assert.equal(model.days[0].load.busyMinutes, 30);
+  assert.equal(model.days[0].events.length, 1);
+  assert.equal(model.days[1].load.busyMinutes, 90);
+  assert.equal(model.days[1].events.length, 1);
+  assert.equal(model.load.busyMinutes, 120);
+});

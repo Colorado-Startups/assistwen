@@ -231,15 +231,29 @@ function overlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): b
   return aStart < bEnd && bStart < aEnd;
 }
 
+const DAY_MS = 86_400_000;
+
+function addUtcDaysInRange(daySet: Set<string>, startMs: number, endMs: number): void {
+  const firstDayMs = Math.floor(startMs / DAY_MS) * DAY_MS;
+  const lastDayMs = Math.floor((endMs - 1) / DAY_MS) * DAY_MS;
+  for (let d = firstDayMs; d <= lastDayMs; d += DAY_MS) {
+    daySet.add(new Date(d).toISOString().slice(0, 10));
+  }
+}
+
 function slotHitsFocus(slotStartMs: number, slotEndMs: number, charters: readonly FocusCharterItem[]): boolean {
-  const dayKey = new Date(slotStartMs).toISOString().slice(0, 10);
-  for (const charter of charters) {
-    if (charter.protected === false) continue;
-    if (charter.dayIso && charter.dayIso !== dayKey) continue;
-    const fStart = Date.parse(`${dayKey}T${String(charter.startHourUtc).padStart(2, '0')}:00:00Z`);
-    const fEnd = Date.parse(`${dayKey}T${String(charter.endHourUtc).padStart(2, '0')}:00:00Z`);
-    if (Number.isFinite(fStart) && Number.isFinite(fEnd) && overlaps(slotStartMs, slotEndMs, fStart, fEnd)) {
-      return true;
+  const firstDayMs = Math.floor(slotStartMs / DAY_MS) * DAY_MS;
+  const lastDayMs = Math.floor((slotEndMs - 1) / DAY_MS) * DAY_MS;
+  for (let d = firstDayMs; d <= lastDayMs; d += DAY_MS) {
+    const dayKey = new Date(d).toISOString().slice(0, 10);
+    for (const charter of charters) {
+      if (charter.protected === false) continue;
+      if (charter.dayIso && charter.dayIso !== dayKey) continue;
+      const fStart = Date.parse(`${dayKey}T${String(charter.startHourUtc).padStart(2, '0')}:00:00Z`);
+      const fEnd = Date.parse(`${dayKey}T${String(charter.endHourUtc).padStart(2, '0')}:00:00Z`);
+      if (Number.isFinite(fStart) && Number.isFinite(fEnd) && overlaps(slotStartMs, slotEndMs, fStart, fEnd)) {
+        return true;
+      }
     }
   }
   return false;
@@ -290,8 +304,14 @@ export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
   }
 
   const daySet = new Set<string>();
-  for (const ev of normalizedEvents) daySet.add(ev.dayKey);
-  for (const s of safeSlots) daySet.add(s.dayKey);
+  for (const ev of normalizedEvents) addUtcDaysInRange(daySet, ev.startMs, ev.endMs);
+  for (const s of safeSlots) {
+    const sMs = Date.parse(s.slot.startAt);
+    const eMs = Date.parse(s.slot.endAt);
+    if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs) {
+      addUtcDaysInRange(daySet, sMs, eMs);
+    }
+  }
   for (const fc of data.focusCharters) {
     if (fc.dayIso) daySet.add(fc.dayIso);
   }
@@ -300,13 +320,19 @@ export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
   const sortedDays = [...daySet].sort();
   const visibleDays = viewMode === 'day' ? sortedDays.slice(0, 1) : sortedDays;
 
-  const days: ChronoDayColumn[] = visibleDays.map((dayKey) => ({
-    dayKey,
-    load: computeChronoLoad(data.events, perDayWorkMinutes, ownerDomain, dayKey),
-    events: normalizedEvents.filter((ev) => ev.dayKey === dayKey),
-    focusCharters: data.focusCharters.filter((fc) => !fc.dayIso || fc.dayIso === dayKey),
-    slots: safeSlots.filter((s) => s.dayKey === dayKey),
-  }));
+  const days: ChronoDayColumn[] = visibleDays.map((dayKey) => {
+    const dayStart = Date.parse(`${dayKey}T00:00:00Z`);
+    const dayEnd = dayStart + DAY_MS;
+    return {
+      dayKey,
+      load: computeChronoLoad(data.events, perDayWorkMinutes, ownerDomain, dayKey),
+      events: normalizedEvents.filter((ev) => overlaps(ev.startMs, ev.endMs, dayStart, dayEnd)),
+      focusCharters: data.focusCharters.filter((fc) => !fc.dayIso || fc.dayIso === dayKey),
+      slots: safeSlots.filter((s) =>
+        overlaps(Date.parse(s.slot.startAt), Date.parse(s.slot.endAt), dayStart, dayEnd),
+      ),
+    };
+  });
 
   const firstDay = days[0];
   const load: ChronoLoadSummary =
