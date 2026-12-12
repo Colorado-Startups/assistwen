@@ -29,6 +29,7 @@ export interface GraphDeltaMessage {
   readonly receivedDateTime: string;
   readonly bodyPreview: string;
   readonly hasAttachments: boolean;
+  readonly removed?: boolean;
 }
 
 export interface GraphCalendarSlot {
@@ -75,6 +76,7 @@ export async function fetchGraphInboxDelta(
   fetchFn: typeof fetch,
   bearer: string,
   cursorUrl?: string,
+  maxMessages = 200,
 ): Promise<{ readonly messages: GraphDeltaMessage[]; readonly deltaLink: string | null }> {
   const startUrl =
     cursorUrl ??
@@ -82,14 +84,18 @@ export async function fetchGraphInboxDelta(
   let nextUrl: string | null = startUrl;
   let deltaLink: string | null = null;
   const messages: GraphDeltaMessage[] = [];
+  const cap = Math.max(1, Math.trunc(maxMessages));
+  const pageSize = Math.min(50, cap);
 
-  for (let page = 0; page < 10 && nextUrl !== null; page += 1) {
+  for (let page = 0; page < 10 && nextUrl !== null && messages.length < cap; page += 1) {
     assertAllowedOrigin(nextUrl, MS_ALLOWED_HOSTS);
     const res = await fetchFn(nextUrl, {
       headers: {
         authorization: `Bearer ${bearer}`,
-        Prefer: 'odata.maxpagesize=50',
+        Prefer: `odata.maxpagesize=${pageSize}`,
       },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Microsoft Graph delta failed (HTTP ${res.status})`);
     const body = (await res.json()) as {
@@ -102,36 +108,53 @@ export async function fetchGraphInboxDelta(
         receivedDateTime?: string;
         bodyPreview?: string;
         hasAttachments?: boolean;
+        '@removed'?: unknown;
       }>;
       '@odata.nextLink'?: string;
       '@odata.deltaLink'?: string;
     };
     for (const item of body.value ?? []) {
-      messages.push({
-        id: item.id ?? '',
-        conversationId: item.conversationId ?? '',
-        fromAddr: item.from?.emailAddress?.address ?? '',
-        toAddrs: (item.toRecipients ?? [])
-          .map((r) => r.emailAddress?.address ?? '')
-          .filter(Boolean),
-        subject: item.subject ?? '',
-        receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
-        bodyPreview: item.bodyPreview ?? '',
-        hasAttachments: Boolean(item.hasAttachments),
-      });
+      const isRemoved = item['@removed'] !== undefined && item['@removed'] !== null;
+      if (isRemoved) {
+        messages.push({
+          id: item.id ?? '',
+          conversationId: item.conversationId ?? '',
+          fromAddr: '',
+          toAddrs: [],
+          subject: '',
+          receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
+          bodyPreview: '',
+          hasAttachments: false,
+          removed: true,
+        });
+      } else {
+        messages.push({
+          id: item.id ?? '',
+          conversationId: item.conversationId ?? '',
+          fromAddr: item.from?.emailAddress?.address ?? '',
+          toAddrs: (item.toRecipients ?? [])
+            .map((r) => r.emailAddress?.address ?? '')
+            .filter(Boolean),
+          subject: item.subject ?? '',
+          receivedDateTime: item.receivedDateTime ?? new Date(0).toISOString(),
+          bodyPreview: item.bodyPreview ?? '',
+          hasAttachments: Boolean(item.hasAttachments),
+        });
+      }
     }
     if (typeof body['@odata.deltaLink'] === 'string') {
       assertAllowedOrigin(body['@odata.deltaLink'], MS_ALLOWED_HOSTS);
       deltaLink = body['@odata.deltaLink'];
       nextUrl = null;
     } else if (typeof body['@odata.nextLink'] === 'string') {
+      assertAllowedOrigin(body['@odata.nextLink'], MS_ALLOWED_HOSTS);
       nextUrl = body['@odata.nextLink'];
     } else {
       nextUrl = null;
     }
   }
 
-  return { messages, deltaLink };
+  return { messages, deltaLink: deltaLink ?? nextUrl };
 }
 
 /** Reads Microsoft Graph `me/calendarView` windows into normalized calendar busy slots. */
@@ -143,7 +166,11 @@ export async function fetchGraphCalendarView(
 ): Promise<GraphCalendarSlot[]> {
   const endpoint = `https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$select=id,subject,start,end,showAs`;
   assertAllowedOrigin(endpoint, MS_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await fetchFn(endpoint, {
+    headers: { authorization: `Bearer ${bearer}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!res.ok) throw new Error(`Microsoft Graph calendarView failed (HTTP ${res.status})`);
   const json = (await res.json()) as {
     value?: Array<{

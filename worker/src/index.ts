@@ -25,6 +25,11 @@ export interface Env {
   readonly LINK_HMAC_SECRET?: string;
   readonly MCP_BEARER_TOKEN?: string;
   readonly SPIRE_NAME?: string;
+  readonly GOOGLE_CLIENT_SECRET?: string;
+  readonly GOOGLE_REFRESH_TOKEN?: string;
+  readonly MICROSOFT_CLIENT_SECRET?: string;
+  readonly MICROSOFT_REFRESH_TOKEN?: string;
+  readonly GITHUB_VAULT_TOKEN?: string;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -67,7 +72,14 @@ function forwardWithScope(request: Request, scope: string): Request {
   return new Request(request, { headers });
 }
 
+export async function scheduled(_controller: unknown, env: Env): Promise<void> {
+  const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
+  const stub = env.SPIRE.get(env.SPIRE.idFromName(spireName));
+  await stub.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+}
+
 export default {
+  scheduled,
   async fetch(request: Request, env: Env): Promise<Response> {
     const u = new URL(request.url);
     const spireName = env.SPIRE_NAME?.trim() || 'assistwen-spire';
@@ -157,6 +169,10 @@ export default {
         return json({ error: 'Unauthorized' }, 401);
       }
       return stub.fetch(forwardWithScope(request, auth.scope));
+    }
+
+    if (u.pathname === '/internal' || u.pathname.startsWith('/internal/')) {
+      return json({ error: 'Forbidden' }, 403);
     }
 
     if (env.ASSETS) {

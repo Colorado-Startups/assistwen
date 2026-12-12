@@ -50,30 +50,19 @@ export function assertAllowedOrigin(rawUrl: string, allowedHosts: readonly strin
   return url;
 }
 
-/** Exchanges a PKCE authorization code via standard form-encoded POST without logging credentials. */
-export async function exchangeAuthorizationCode(
+async function postTokenRequest(
   fetchFn: typeof fetch,
-  params: {
-    readonly tokenUrl: string;
-    readonly allowedHosts: readonly string[];
-    readonly clientId: string;
-    readonly code: string;
-    readonly redirectUri: string;
-    readonly codeVerifier: string;
-  },
+  tokenUrl: string,
+  allowedHosts: readonly string[],
+  body: URLSearchParams,
 ): Promise<OAuthTokenResponse> {
-  assertAllowedOrigin(params.tokenUrl, params.allowedHosts);
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: params.clientId,
-    code: params.code,
-    redirect_uri: params.redirectUri,
-    code_verifier: params.codeVerifier,
-  });
-  const res = await fetchFn(params.tokenUrl, {
+  assertAllowedOrigin(tokenUrl, allowedHosts);
+  const res = await fetchFn(tokenUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     throw new Error(`OAuth token exchange failed (HTTP ${res.status})`);
@@ -84,9 +73,63 @@ export async function exchangeAuthorizationCode(
   }
   return {
     accessToken: raw['access_token'],
-    ...(typeof raw['refresh_token'] === 'string' ? { refreshToken: raw['refresh_token'] } : {}),
+    ...(typeof raw['refresh_token'] === 'string' && raw['refresh_token'] ? { refreshToken: raw['refresh_token'] } : {}),
     expiresIn: typeof raw['expires_in'] === 'number' ? raw['expires_in'] : 3600,
     scope: typeof raw['scope'] === 'string' ? raw['scope'] : '',
     tokenType: typeof raw['token_type'] === 'string' ? raw['token_type'] : 'Bearer',
   };
+}
+
+/** Exchanges a PKCE authorization code via standard form-encoded POST without logging credentials. */
+export async function exchangeAuthorizationCode(
+  fetchFn: typeof fetch,
+  params: {
+    readonly tokenUrl: string;
+    readonly allowedHosts: readonly string[];
+    readonly clientId: string;
+    readonly clientSecret?: string;
+    readonly code: string;
+    readonly redirectUri: string;
+    readonly codeVerifier: string;
+  },
+): Promise<OAuthTokenResponse> {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: params.clientId,
+    code: params.code,
+    redirect_uri: params.redirectUri,
+    code_verifier: params.codeVerifier,
+  });
+  const cleanSecret = params.clientSecret?.trim();
+  if (cleanSecret) {
+    body.set('client_secret', cleanSecret);
+  }
+  return postTokenRequest(fetchFn, params.tokenUrl, params.allowedHosts, body);
+}
+
+/** Refreshes an OAuth 2.0 access token via form-encoded POST over an allowlisted HTTPS origin. */
+export async function refreshAccessToken(
+  fetchFn: typeof fetch,
+  params: {
+    readonly tokenUrl: string;
+    readonly allowedHosts: readonly string[];
+    readonly clientId: string;
+    readonly clientSecret?: string;
+    readonly refreshToken: string;
+  },
+): Promise<OAuthTokenResponse> {
+  const cleanRefresh = params.refreshToken.trim();
+  if (!cleanRefresh) {
+    throw new Error('refreshToken is required');
+  }
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: params.clientId,
+    refresh_token: cleanRefresh,
+  });
+  const cleanSecret = params.clientSecret?.trim();
+  if (cleanSecret) {
+    body.set('client_secret', cleanSecret);
+  }
+  return postTokenRequest(fetchFn, params.tokenUrl, params.allowedHosts, body);
 }
