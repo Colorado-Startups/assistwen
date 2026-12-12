@@ -162,6 +162,23 @@ export function buildGoogleAuthUrl(params: {
   return u.toString();
 }
 
+function googleFetch(
+  fetchFn: typeof fetch,
+  endpoint: string,
+  bearer: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
+  const headers = new Headers(init.headers);
+  headers.set('authorization', `Bearer ${bearer}`);
+  return fetchFn(endpoint, {
+    ...init,
+    headers,
+    redirect: 'error',
+    signal: init.signal ?? AbortSignal.timeout(10_000),
+  });
+}
+
 /** Fetches incremental Gmail history IDs starting from `startHistoryId`. */
 export async function listGmailHistory(
   fetchFn: typeof fetch,
@@ -169,8 +186,7 @@ export async function listGmailHistory(
   startHistoryId: string,
 ): Promise<{ readonly messageIds: string[]; readonly nextHistoryId: string }> {
   const endpoint = `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&historyTypes=messageAdded`;
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Gmail history failed (HTTP ${res.status})`);
   const data = (await res.json()) as {
     historyId?: string;
@@ -231,8 +247,7 @@ export function parseGmailMessage(raw: Record<string, unknown>): GoogleMessageSu
 /** Fetches authenticated Gmail profile metadata including email address and current historyId. */
 export async function fetchGoogleProfile(fetchFn: typeof fetch, bearer: string): Promise<GoogleProfile> {
   const endpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/profile';
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Google profile failed (HTTP ${res.status})`);
   const raw = (await res.json()) as {
     emailAddress?: unknown;
@@ -259,8 +274,7 @@ export async function getGmailMessage(
   messageId: string,
 ): Promise<GoogleMessageSummary> {
   const endpoint = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=full`;
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Gmail message fetch failed (HTTP ${res.status})`);
   const raw = (await res.json()) as Record<string, unknown>;
   return parseGmailMessage(raw);
@@ -278,8 +292,7 @@ export async function listGmailRecentMessages(
   const qs = new URLSearchParams({ maxResults: String(capped) });
   if (query) qs.set('q', query);
   const listEndpoint = `https://gmail.googleapis.com/gmail/v1/users/me/messages?${qs.toString()}`;
-  assertAllowedOrigin(listEndpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(listEndpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, listEndpoint, bearer);
   if (!res.ok) throw new Error(`Gmail messages.list failed (HTTP ${res.status})`);
   const json = (await res.json()) as { messages?: Array<{ id?: string }> };
   const ids = (json.messages ?? [])
@@ -302,13 +315,9 @@ export async function queryGoogleFreeBusy(
   calendarIds: readonly string[] = ['primary'],
 ): Promise<GoogleCalendarBusyWindow[]> {
   const endpoint = 'https://www.googleapis.com/calendar/v3/freeBusy';
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, {
+  const res = await googleFetch(fetchFn, endpoint, bearer, {
     method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json',
-    },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       timeMin,
       timeMax,
@@ -336,8 +345,7 @@ export async function listGoogleDriveScrolls(
 ): Promise<GoogleDriveScroll[]> {
   const fields = 'files(id,name,mimeType,size,modifiedTime,webViewLink,shared)';
   const endpoint = `https://www.googleapis.com/drive/v3/files?pageSize=${Math.min(50, Math.max(1, pageSize))}&orderBy=modifiedTime%20desc&q=trashed%3Dfalse&fields=${encodeURIComponent(fields)}`;
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Google Drive files.list failed (HTTP ${res.status})`);
   const json = (await res.json()) as {
     files?: Array<{
@@ -410,8 +418,7 @@ export async function listGoogleCalendarEvents(
     maxResults: String(maxResults),
   });
   const endpoint = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${qs.toString()}`;
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Google Calendar events.list failed (HTTP ${res.status})`);
   const json = (await res.json()) as {
     items?: Array<{
@@ -451,8 +458,7 @@ export async function listGoogleContacts(
     pageSize: String(capped),
   });
   const endpoint = `https://people.googleapis.com/v1/people/me/connections?${qs.toString()}`;
-  assertAllowedOrigin(endpoint, GOOGLE_ALLOWED_HOSTS);
-  const res = await fetchFn(endpoint, { headers: { authorization: `Bearer ${bearer}` } });
+  const res = await googleFetch(fetchFn, endpoint, bearer);
   if (!res.ok) throw new Error(`Google People connections.list failed (HTTP ${res.status})`);
   const json = (await res.json()) as {
     connections?: Array<{
@@ -570,12 +576,9 @@ export async function createGmailDraft(
   const rawMime = `${headers.join('\r\n')}\r\n\r\n${params.bodyText}`;
   const raw = base64UrlEncode(new TextEncoder().encode(rawMime));
 
-  const res = await fetchFn(endpoint, {
+  const res = await googleFetch(fetchFn, endpoint, bearer, {
     method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json',
-    },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       message: {
         raw,
@@ -622,12 +625,9 @@ export async function createGoogleCalendarEvent(
 
   const cleanTitle = params.title.replace(/[\r\n]/g, ' ').trim();
   const cleanAttendees = (params.attendees ?? []).map((a) => a.replace(/[\r\n]/g, '').trim()).filter(Boolean);
-  const res = await fetchFn(endpoint, {
+  const res = await googleFetch(fetchFn, endpoint, bearer, {
     method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json',
-    },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       summary: cleanTitle,
       ...(params.description ? { description: params.description } : {}),

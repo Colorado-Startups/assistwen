@@ -25,6 +25,11 @@ export interface Env {
   readonly LINK_HMAC_SECRET?: string;
   readonly MCP_BEARER_TOKEN?: string;
   readonly SPIRE_NAME?: string;
+  readonly GOOGLE_CLIENT_SECRET?: string;
+  readonly GOOGLE_REFRESH_TOKEN?: string;
+  readonly MICROSOFT_CLIENT_SECRET?: string;
+  readonly MICROSOFT_REFRESH_TOKEN?: string;
+  readonly GITHUB_VAULT_TOKEN?: string;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -164,6 +169,10 @@ export default {
         return json({ error: 'Unauthorized' }, 401);
       }
       return stub.fetch(forwardWithScope(request, auth.scope));
+    }
+
+    if (u.pathname === '/internal' || u.pathname.startsWith('/internal/')) {
+      return json({ error: 'Forbidden' }, 403);
     }
 
     if (env.ASSETS) {

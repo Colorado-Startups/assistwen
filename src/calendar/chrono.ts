@@ -79,7 +79,7 @@ export function computeMeetingLoad(
 
   const intervals: Array<[number, number]> = [];
   for (const ev of events) {
-    if (ev.busyStatus === 'free') continue;
+    if (ev.busyStatus === 'free' || ev.busyStatus === 'cancelled') continue;
     const s = Math.max(dayStartMs, Date.parse(ev.startAt));
     const e = Math.min(dayEndMs, Date.parse(ev.endAt));
     if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
@@ -136,7 +136,7 @@ export function suggestThreeSlots(
   const stepMs = 30 * 60_000;
 
   const busyRanges = events
-    .filter((e) => e.busyStatus !== 'free')
+    .filter((e) => e.busyStatus !== 'free' && e.busyStatus !== 'cancelled')
     .map((e) => ({
       start: Date.parse(e.startAt) - bufferMs,
       end: Date.parse(e.endAt) + bufferMs,

@@ -351,6 +351,34 @@ export interface CloudflareOnlySyncSummary {
   readonly failures: number;
 }
 
+/** Checks whether a host belongs strictly to Apple iCloud / me.com domains. */
+export function isAppleHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, '');
+  return h === 'icloud.com' || h.endsWith('.icloud.com') || h === 'me.com' || h.endsWith('.me.com');
+}
+
+/** Builds a CalDAV calendar reader guarded strictly to Apple hosts so non-Apple passwords never hit iCloud. */
+export function createAppleCalDavReader(params: {
+  readonly calDavUrl: string;
+  readonly getPassword: (acct: ImapAccount) => Promise<string>;
+  readonly fetchFn?: typeof fetch;
+  readonly nowMs?: number;
+}): (acct: ImapAccount) => Promise<EdgeSyncEvent[]> {
+  return async (acct) => {
+    if (!isAppleHost(acct.host)) return [];
+    const appPassword = await params.getPassword(acct);
+    const now = params.nowMs ?? Date.now();
+    return fetchAppleCalDavEventsToMemory({
+      calDavUrl: params.calDavUrl,
+      appleId: acct.login,
+      appPassword,
+      startIso: new Date(now).toISOString(),
+      endIso: new Date(now + 7 * 86_400_000).toISOString(),
+      fetchFn: params.fetchFn,
+    });
+  };
+}
+
 /**
  * Runs `--mode cloudflare-only` sync strictly in RAM, signing and pushing batches
  * to `<workerUrl>/link/sync` with zero local SQLite writes.
@@ -371,9 +399,7 @@ export async function runCloudflareOnlySync(opts: CloudflareOnlySyncOptions): Pr
       const events = opts.readCalendarEvents ? await opts.readCalendarEvents(acct) : [];
       const contacts = opts.readContacts ? await opts.readContacts(acct) : [];
 
-      const provider: EdgeSyncBatch['provider'] = acct.host.includes('icloud') || acct.host.includes('me.com')
-        ? 'icloud'
-        : 'imap';
+      const provider: EdgeSyncBatch['provider'] = isAppleHost(acct.host) ? 'icloud' : 'imap';
 
       const result = await pushSyncBatchToEdge({
         workerUrl: opts.workerUrl,

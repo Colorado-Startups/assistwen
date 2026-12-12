@@ -150,6 +150,21 @@ test('Microsoft Graph adapter supports paginated /delta, origin guards, calendar
   assert.equal(delta.messages.length, 2);
   assert.match(delta.deltaLink!, /deltatoken=final/);
 
+  // Bounded maxMessages stops pagination and returns nextLink checkpoint
+  const capped = await fetchGraphInboxDelta(goodFetch, 'ms-tok', undefined, 1);
+  assert.equal(capped.messages.length, 1);
+  assert.equal(capped.deltaLink, 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?page=2');
+
+  // @removed items are marked removed=true instead of blank active messages
+  const removedFetch = (async () =>
+    new Response(JSON.stringify({
+      value: [{ id: 'm-del-1', '@removed': { reason: 'deleted' } }],
+      '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=after-del',
+    }))) as typeof fetch;
+  const removedDelta = await fetchGraphInboxDelta(removedFetch, 'ms-tok');
+  assert.equal(removedDelta.messages[0]?.id, 'm-del-1');
+  assert.equal(removedDelta.messages[0]?.removed, true);
+
   // Reject spoofed nextLink targeting non-Graph host
   const spoofFetch = (async () =>
     new Response(JSON.stringify({

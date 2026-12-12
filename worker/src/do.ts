@@ -155,18 +155,24 @@ function renderAuthorizeHtml(params: {
   });
 }
 
+export interface WorkerEnvSecrets {
+  readonly GOOGLE_CLIENT_SECRET?: string;
+  readonly GOOGLE_REFRESH_TOKEN?: string;
+  readonly MICROSOFT_CLIENT_SECRET?: string;
+  readonly MICROSOFT_REFRESH_TOKEN?: string;
+  readonly GITHUB_VAULT_TOKEN?: string;
+  readonly fetchFn?: typeof fetch;
+}
+
 interface ProviderSyncConfig {
   provider?: 'google' | 'microsoft';
   accountId?: string;
   address?: string;
-  accessToken?: string;
-  refreshToken?: string;
-  expiresAtMs?: number;
   clientId?: string;
-  clientSecret?: string;
   tokenUrl?: string;
   historyId?: string;
   deltaLink?: string;
+  pendingMessageIds?: string[];
   maxMessages?: number;
 }
 
@@ -175,14 +181,58 @@ interface GitHubVaultConfig {
   branch?: string;
   styleUrl?: string;
   initiativesUrl?: string;
-  token?: string;
+}
+
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GITHUB_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
+const SECRET_CONFIG_KEYS = new Set([
+  'clientSecret',
+  'refreshToken',
+  'githubToken',
+  'token',
+  'accessToken',
+]);
+
+function validateGitHubRepo(repo: string): string {
+  const clean = repo.trim();
+  if (!GITHUB_REPO_RE.test(clean) || clean.includes('..')) {
+    throw new Error('Invalid GitHub repo format');
+  }
+  return clean;
+}
+
+function validateGitHubBranch(branch: string): string {
+  const clean = branch.trim();
+  if (
+    !clean ||
+    !GITHUB_BRANCH_RE.test(clean) ||
+    clean.includes('..') ||
+    clean.startsWith('/') ||
+    clean.endsWith('/') ||
+    clean.includes('//')
+  ) {
+    throw new Error('Invalid GitHub branch format');
+  }
+  return clean;
+}
+
+function parseStrictIsoDate(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || !parsed.toISOString().startsWith(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 export class AssistwenSpire {
   readonly sql: Sql;
   private readonly ctx: DurableContextLike;
+  private readonly env: WorkerEnvSecrets;
   private readonly wsFactory?: WebSocketPairFactory;
   private readonly fetchFn: typeof fetch;
+  private accessTokenCache: { provider: string; token: string; expiresAtMs: number } | null = null;
 
   constructor(
     ctx: DurableContextLike,
@@ -191,9 +241,9 @@ export class AssistwenSpire {
     fetchFn?: typeof fetch,
   ) {
     this.ctx = ctx;
+    this.env = env && typeof env === 'object' ? (env as WorkerEnvSecrets) : {};
     this.wsFactory = wsFactory;
-    const envFetch = env && typeof env === 'object' ? (env as { fetchFn?: typeof fetch }).fetchFn : undefined;
-    this.fetchFn = fetchFn ?? envFetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.fetchFn = fetchFn ?? this.env.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
     this.sql = durableSql(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       migrateSql(this.sql);
@@ -370,15 +420,29 @@ export class AssistwenSpire {
         }
       }
 
+      if (Array.isArray(payload['removedMessageIds'])) {
+        for (const rawId of payload['removedMessageIds']) {
+          if (typeof rawId !== 'string' || !rawId.trim()) continue;
+          this.sql.run(
+            "UPDATE messages SET folder = 'Archive' WHERE account_id = ? AND message_id = ?",
+            accountId,
+            rawId.trim(),
+          );
+        }
+      }
+
+      const seenEventUids = new Set<string>();
       if (Array.isArray(payload['events'])) {
         for (const raw of payload['events']) {
           if (!raw || typeof raw !== 'object') continue;
           const ev = raw as Record<string, unknown>;
           if (!ev['eventUid'] || !ev['startAt'] || !ev['endAt']) continue;
+          const eventUid = String(ev['eventUid']);
+          seenEventUids.add(eventUid);
           upsertCalendarEvent(this.sql, {
             accountId,
             provider: (ev['provider'] as 'google' | 'microsoft' | 'icloud') ?? 'google',
-            eventUid: String(ev['eventUid']),
+            eventUid,
             title: String(ev['title'] ?? 'Busy'),
             startAt: normalizeUtcIso(String(ev['startAt'])),
             endAt: normalizeUtcIso(String(ev['endAt'])),
@@ -386,6 +450,37 @@ export class AssistwenSpire {
             ...(typeof ev['busyStatus'] === 'string' ? { busyStatus: ev['busyStatus'] } : {}),
           });
           syncedEvents += 1;
+        }
+      }
+
+      const calWin = payload['calendarSyncWindow'];
+      if (calWin && typeof calWin === 'object' && !Array.isArray(calWin)) {
+        const w = calWin as Record<string, unknown>;
+        if (typeof w['startAt'] === 'string' && typeof w['endAt'] === 'string') {
+          const winProvider = typeof w['provider'] === 'string' ? w['provider'] : provider;
+          const winStart = normalizeUtcIso(w['startAt']);
+          const winEnd = normalizeUtcIso(w['endAt']);
+          const existingEvents = this.sql.all<{ event_uid: string }>(
+            `SELECT event_uid FROM calendar_events
+             WHERE account_id = ? AND provider = ? AND end_at > ? AND start_at < ? AND busy_status != 'cancelled'`,
+            accountId,
+            winProvider,
+            winStart,
+            winEnd,
+          );
+          const nowStamp = new Date().toISOString();
+          for (const row of existingEvents) {
+            if (!seenEventUids.has(row.event_uid)) {
+              this.sql.run(
+                `UPDATE calendar_events SET busy_status = 'cancelled', updated_at = ?
+                 WHERE account_id = ? AND provider = ? AND event_uid = ?`,
+                nowStamp,
+                accountId,
+                winProvider,
+                row.event_uid,
+              );
+            }
+          }
         }
       }
 
@@ -442,7 +537,11 @@ export class AssistwenSpire {
     if (token?.trim()) {
       headers['authorization'] = `Bearer ${token.trim()}`;
     }
-    const res = await this.fetchFn(url, { headers });
+    const res = await this.fetchFn(url, {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
     if (res.status === 404) return { status: 404, text: null };
     if (!res.ok) throw new Error(`GitHub Vault fetch failed (HTTP ${res.status})`);
     return { status: res.status, text: await res.text() };
@@ -451,32 +550,34 @@ export class AssistwenSpire {
   private async syncGitHubVaultPersona(): Promise<boolean> {
     const cfg = this.readMetaJson<GitHubVaultConfig>('github_vault_config');
     if (!cfg) return false;
-    const branch = cfg.branch?.trim() || 'main';
-    const cleanRepo = cfg.repo?.trim().replace(/^\/+|\/+$/g, '');
+    const branch = cfg.branch?.trim() ? validateGitHubBranch(cfg.branch) : 'main';
+    const cleanRepo = cfg.repo?.trim() ? validateGitHubRepo(cfg.repo) : '';
+    const encodedBranch = branch.split('/').map((part) => encodeURIComponent(part)).join('/');
     const styleUrl = cfg.styleUrl?.trim()
-      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/STYLE.md` : '');
+      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodedBranch}/STYLE.md` : '');
     const fallbackStyleUrl = !cfg.styleUrl?.trim() && cleanRepo
-      ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/style.md`
+      ? `https://raw.githubusercontent.com/${cleanRepo}/${encodedBranch}/style.md`
       : '';
     const initiativesUrl = cfg.initiativesUrl?.trim()
-      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodeURIComponent(branch)}/initiatives.md` : '');
+      || (cleanRepo ? `https://raw.githubusercontent.com/${cleanRepo}/${encodedBranch}/initiatives.md` : '');
 
     if (!styleUrl && !initiativesUrl) return false;
 
+    const vaultToken = this.env.GITHUB_VAULT_TOKEN?.trim() || undefined;
     let styleMd: string | undefined;
     let initiativesMd: string | undefined;
 
     if (styleUrl) {
-      const first = await this.fetchVaultFile(styleUrl, cfg.token);
+      const first = await this.fetchVaultFile(styleUrl, vaultToken);
       if (first.text !== null) {
         styleMd = first.text;
       } else if (fallbackStyleUrl) {
-        const second = await this.fetchVaultFile(fallbackStyleUrl, cfg.token);
+        const second = await this.fetchVaultFile(fallbackStyleUrl, vaultToken);
         if (second.text !== null) styleMd = second.text;
       }
     }
     if (initiativesUrl) {
-      const initRes = await this.fetchVaultFile(initiativesUrl, cfg.token);
+      const initRes = await this.fetchVaultFile(initiativesUrl, vaultToken);
       if (initRes.text !== null) initiativesMd = initRes.text;
     }
 
@@ -492,7 +593,7 @@ export class AssistwenSpire {
     this.compactOldMessages();
     const personaSynced = await this.syncGitHubVaultPersona();
     const cfg = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
-    if (!cfg || (!cfg.accessToken?.trim() && !cfg.refreshToken?.trim())) {
+    if (!cfg) {
       return {
         ok: true,
         syncedMessages: 0,
@@ -502,13 +603,20 @@ export class AssistwenSpire {
     }
 
     const provider = cfg.provider === 'microsoft' ? 'microsoft' : 'google';
-    let bearer = cfg.accessToken?.trim() ?? '';
-    const needsRefresh = Boolean(
-      cfg.refreshToken?.trim() &&
-      cfg.clientId?.trim() &&
-      (!bearer || (typeof cfg.expiresAtMs === 'number' && Date.now() >= cfg.expiresAtMs - 60_000)),
-    );
-    if (needsRefresh) {
+    const refreshToken = (
+      provider === 'microsoft' ? this.env.MICROSOFT_REFRESH_TOKEN : this.env.GOOGLE_REFRESH_TOKEN
+    )?.trim() ?? '';
+    const clientSecret = (
+      provider === 'microsoft' ? this.env.MICROSOFT_CLIENT_SECRET : this.env.GOOGLE_CLIENT_SECRET
+    )?.trim() || undefined;
+
+    const cachedValid =
+      this.accessTokenCache !== null &&
+      this.accessTokenCache.provider === provider &&
+      Date.now() < this.accessTokenCache.expiresAtMs - 60_000;
+
+    let bearer = cachedValid ? this.accessTokenCache!.token : '';
+    if (!bearer && refreshToken && cfg.clientId?.trim()) {
       const refreshed = await refreshAccessToken(this.fetchFn, {
         tokenUrl:
           cfg.tokenUrl?.trim() ||
@@ -516,15 +624,16 @@ export class AssistwenSpire {
             ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
             : 'https://oauth2.googleapis.com/token'),
         allowedHosts: provider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS,
-        clientId: cfg.clientId!.trim(),
-        ...(cfg.clientSecret ? { clientSecret: cfg.clientSecret } : {}),
-        refreshToken: cfg.refreshToken!.trim(),
+        clientId: cfg.clientId.trim(),
+        ...(clientSecret ? { clientSecret } : {}),
+        refreshToken,
       });
       bearer = refreshed.accessToken;
-      cfg.accessToken = refreshed.accessToken;
-      cfg.expiresAtMs = Date.now() + refreshed.expiresIn * 1000;
-      if (refreshed.refreshToken) cfg.refreshToken = refreshed.refreshToken;
-      this.writeMetaJson('provider_sync_config', cfg);
+      this.accessTokenCache = {
+        provider,
+        token: refreshed.accessToken,
+        expiresAtMs: Date.now() + refreshed.expiresIn * 1000,
+      };
     }
 
     if (!bearer) {
@@ -543,25 +652,27 @@ export class AssistwenSpire {
     const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
 
     if (provider === 'microsoft') {
-      const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink);
-      if (delta.deltaLink) {
-        cfg.deltaLink = delta.deltaLink;
-        this.writeMetaJson('provider_sync_config', cfg);
-      }
-      const messages = delta.messages.slice(0, maxMessages).map((m) => ({
-        messageId: m.id,
-        threadKey: m.conversationId || m.subject,
-        fromAddr: m.fromAddr,
-        toAddrs: m.toAddrs,
-        subject: m.subject,
-        date: m.receivedDateTime,
-        folder: 'INBOX',
-        isFromOwner: address ? m.fromAddr.toLowerCase() === address : false,
-        bodyText: m.bodyPreview,
-      }));
+      const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink, maxMessages);
+      const removedMessageIds = delta.messages.filter((m) => m.removed && m.id).map((m) => m.id);
+      const messages = delta.messages
+        .filter((m) => !m.removed)
+        .slice(0, maxMessages)
+        .map((m) => ({
+          messageId: m.id,
+          threadKey: m.conversationId || m.subject,
+          fromAddr: m.fromAddr,
+          toAddrs: m.toAddrs,
+          subject: m.subject,
+          date: m.receivedDateTime,
+          folder: 'INBOX',
+          isFromOwner: address ? m.fromAddr.toLowerCase() === address : false,
+          bodyText: m.bodyPreview,
+        }));
       let events: Array<Record<string, unknown>> = [];
+      let calendarSynced = false;
       try {
         const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
+        calendarSynced = true;
         events = cal.slice(0, 20).map((ev) => ({
           eventUid: ev.uid,
           provider: 'microsoft',
@@ -574,33 +685,71 @@ export class AssistwenSpire {
       } catch (err) {
         if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
       }
-      const batch = this.applySyncBatch({ accountId, address, provider: 'microsoft', messages, events });
+      const batch = this.applySyncBatch({
+        accountId,
+        address,
+        provider: 'microsoft',
+        messages,
+        removedMessageIds,
+        events,
+        ...(calendarSynced ? { calendarSyncWindow: { provider: 'microsoft', startAt: nowIso, endAt: weekAheadIso } } : {}),
+      });
+      if (delta.deltaLink) {
+        cfg.deltaLink = delta.deltaLink;
+        this.writeMetaJson('provider_sync_config', cfg);
+      }
       return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
     }
 
-    let rawMessages = [];
-    if (cfg.historyId?.trim()) {
-      try {
-        const hist = await listGmailHistory(this.fetchFn, bearer, cfg.historyId.trim());
-        for (const id of hist.messageIds.slice(0, maxMessages)) {
+    const queuedIds = Array.isArray(cfg.pendingMessageIds)
+      ? cfg.pendingMessageIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+      : [];
+    let nextHistoryId = cfg.historyId?.trim() || undefined;
+    let nextPendingIds = [...queuedIds];
+    let rawMessages: Awaited<ReturnType<typeof listGmailRecentMessages>> = [];
+
+    if (queuedIds.length > 0) {
+      const batchIds = queuedIds.slice(0, maxMessages);
+      nextPendingIds = queuedIds.slice(maxMessages);
+      for (const id of batchIds) {
+        try {
           rawMessages.push(await getGmailMessage(this.fetchFn, bearer, id));
+        } catch (err) {
+          if (!/HTTP 404/.test((err as Error).message)) throw err;
         }
-        cfg.historyId = hist.nextHistoryId;
-        this.writeMetaJson('provider_sync_config', cfg);
+      }
+    } else if (nextHistoryId) {
+      try {
+        const hist = await listGmailHistory(this.fetchFn, bearer, nextHistoryId);
+        const batchIds = hist.messageIds.slice(0, maxMessages);
+        nextPendingIds = hist.messageIds.slice(maxMessages);
+        for (const id of batchIds) {
+          try {
+            rawMessages.push(await getGmailMessage(this.fetchFn, bearer, id));
+          } catch (err) {
+            if (!/HTTP 404/.test((err as Error).message)) throw err;
+          }
+        }
+        nextHistoryId = hist.nextHistoryId;
       } catch (err) {
         if (!/HTTP 404/.test((err as Error).message)) throw err;
         rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
+        nextPendingIds = [];
+        nextHistoryId = undefined;
+        try {
+          const profile = await fetchGoogleProfile(this.fetchFn, bearer);
+          if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
+          if (profile.historyId) nextHistoryId = profile.historyId;
+        } catch (profileErr) {
+          if (!/HTTP (403|404)/.test((profileErr as Error).message)) throw profileErr;
+        }
       }
     } else {
       rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
       try {
         const profile = await fetchGoogleProfile(this.fetchFn, bearer);
-        if (!cfg.address && profile.emailAddress) {
-          address = profile.emailAddress;
-          cfg.address = profile.emailAddress;
-        }
-        if (profile.historyId) cfg.historyId = profile.historyId;
-        this.writeMetaJson('provider_sync_config', cfg);
+        if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
+        if (profile.historyId) nextHistoryId = profile.historyId;
       } catch (err) {
         if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
       }
@@ -638,8 +787,10 @@ export class AssistwenSpire {
     });
 
     let events: Array<Record<string, unknown>> = [];
+    let calendarSynced = false;
     try {
       const calEvents = await listGoogleCalendarEvents(this.fetchFn, bearer, nowIso, weekAheadIso, { maxResults: 20 });
+      calendarSynced = true;
       events = calEvents.map((ev) => ({
         eventUid: ev.eventUid,
         provider: 'google',
@@ -668,7 +819,26 @@ export class AssistwenSpire {
       if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
     }
 
-    const batch = this.applySyncBatch({ accountId, address, provider: 'google', messages, events, contacts });
+    const batch = this.applySyncBatch({
+      accountId,
+      address,
+      provider: 'google',
+      messages,
+      events,
+      contacts,
+      ...(calendarSynced ? { calendarSyncWindow: { provider: 'google', startAt: nowIso, endAt: weekAheadIso } } : {}),
+    });
+
+    const updatedCfg: ProviderSyncConfig = {
+      ...cfg,
+      address,
+    };
+    if (nextHistoryId) updatedCfg.historyId = nextHistoryId;
+    else delete updatedCfg.historyId;
+    if (nextPendingIds.length > 0) updatedCfg.pendingMessageIds = nextPendingIds;
+    else delete updatedCfg.pendingMessageIds;
+    this.writeMetaJson('provider_sync_config', updatedCfg);
+
     return { ok: true, provider, ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
   }
 
@@ -902,6 +1072,134 @@ export class AssistwenSpire {
       return json(await this.runEdgeSync());
     }
 
+    if (u.pathname === '/link/configure' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ ok: false, error: 'invalid_json' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ ok: false, error: 'invalid_config' }, 400);
+      }
+      const b = body as Record<string, unknown>;
+      const nestedVault = b['githubVault'] && typeof b['githubVault'] === 'object' && !Array.isArray(b['githubVault'])
+        ? (b['githubVault'] as Record<string, unknown>)
+        : undefined;
+      for (const obj of nestedVault ? [b, nestedVault] : [b]) {
+        for (const k of Object.keys(obj)) {
+          if (SECRET_CONFIG_KEYS.has(k)) {
+            return json({ ok: false, error: `Secret field ${k} must be stored in Worker Env bindings, not SQLite meta` }, 400);
+          }
+        }
+      }
+
+      let providerConfigured = false;
+      if (
+        b['provider'] !== undefined ||
+        b['clientId'] !== undefined ||
+        b['accountId'] !== undefined ||
+        b['address'] !== undefined ||
+        b['tokenUrl'] !== undefined ||
+        b['maxMessages'] !== undefined
+      ) {
+        const prev = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
+        const rawProvider = b['provider'] ?? prev?.provider ?? 'google';
+        if (rawProvider !== 'google' && rawProvider !== 'microsoft') {
+          return json({ ok: false, error: 'invalid_provider' }, 400);
+        }
+        const accountId = typeof b['accountId'] === 'string' && b['accountId'].trim()
+          ? b['accountId'].trim()
+          : (prev?.accountId ?? 'primary');
+        const address = typeof b['address'] === 'string' && b['address'].trim()
+          ? b['address'].trim().toLowerCase()
+          : prev?.address;
+        const clientId = typeof b['clientId'] === 'string' && b['clientId'].trim()
+          ? b['clientId'].trim()
+          : prev?.clientId;
+        const tokenUrl = typeof b['tokenUrl'] === 'string' && b['tokenUrl'].trim()
+          ? b['tokenUrl'].trim()
+          : prev?.tokenUrl;
+        if (tokenUrl) {
+          try {
+            assertAllowedOrigin(tokenUrl, rawProvider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS);
+          } catch {
+            return json({ ok: false, error: 'invalid_token_url' }, 400);
+          }
+        }
+        let maxMessages = prev?.maxMessages;
+        if (b['maxMessages'] !== undefined) {
+          if (typeof b['maxMessages'] !== 'number' || !Number.isFinite(b['maxMessages'])) {
+            return json({ ok: false, error: 'invalid_max_messages' }, 400);
+          }
+          maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(b['maxMessages'])));
+        }
+        const sameTarget = prev && prev.provider === rawProvider && prev.accountId === accountId && !b['resetCursors'];
+        const nextCfg: ProviderSyncConfig = {
+          provider: rawProvider,
+          accountId,
+          ...(address ? { address } : {}),
+          ...(clientId ? { clientId } : {}),
+          ...(tokenUrl ? { tokenUrl } : {}),
+          ...(maxMessages !== undefined ? { maxMessages } : {}),
+          ...(sameTarget && prev?.historyId ? { historyId: prev.historyId } : {}),
+          ...(sameTarget && prev?.deltaLink ? { deltaLink: prev.deltaLink } : {}),
+          ...(sameTarget && prev?.pendingMessageIds ? { pendingMessageIds: prev.pendingMessageIds } : {}),
+        };
+        this.writeMetaJson('provider_sync_config', nextCfg);
+        providerConfigured = true;
+      }
+
+      let vaultConfigured = false;
+      const vSource = nestedVault ?? b;
+      if (
+        vSource['repo'] !== undefined ||
+        vSource['branch'] !== undefined ||
+        vSource['styleUrl'] !== undefined ||
+        vSource['initiativesUrl'] !== undefined
+      ) {
+        const nextVault: GitHubVaultConfig = {};
+        if (vSource['repo'] !== undefined) {
+          if (typeof vSource['repo'] !== 'string') return json({ ok: false, error: 'invalid_repo' }, 400);
+          try {
+            nextVault.repo = validateGitHubRepo(vSource['repo']);
+          } catch {
+            return json({ ok: false, error: 'invalid_repo' }, 400);
+          }
+        }
+        if (vSource['branch'] !== undefined) {
+          if (typeof vSource['branch'] !== 'string') return json({ ok: false, error: 'invalid_branch' }, 400);
+          try {
+            nextVault.branch = validateGitHubBranch(vSource['branch']);
+          } catch {
+            return json({ ok: false, error: 'invalid_branch' }, 400);
+          }
+        }
+        if (vSource['styleUrl'] !== undefined) {
+          if (typeof vSource['styleUrl'] !== 'string') return json({ ok: false, error: 'invalid_vault_url' }, 400);
+          try {
+            assertAllowedOrigin(vSource['styleUrl'].trim(), GITHUB_VAULT_ALLOWED_HOSTS);
+            nextVault.styleUrl = vSource['styleUrl'].trim();
+          } catch {
+            return json({ ok: false, error: 'invalid_vault_url' }, 400);
+          }
+        }
+        if (vSource['initiativesUrl'] !== undefined) {
+          if (typeof vSource['initiativesUrl'] !== 'string') return json({ ok: false, error: 'invalid_vault_url' }, 400);
+          try {
+            assertAllowedOrigin(vSource['initiativesUrl'].trim(), GITHUB_VAULT_ALLOWED_HOSTS);
+            nextVault.initiativesUrl = vSource['initiativesUrl'].trim();
+          } catch {
+            return json({ ok: false, error: 'invalid_vault_url' }, 400);
+          }
+        }
+        this.writeMetaJson('github_vault_config', nextVault);
+        vaultConfigured = true;
+      }
+
+      return json({ ok: true, providerConfigured, vaultConfigured });
+    }
+
     if (u.pathname === '/link/sync' && request.method === 'POST') {
       const payload = (await request.json()) as Record<string, unknown>;
       return json({ ok: true, ...this.applySyncBatch(payload) });
@@ -1080,10 +1378,9 @@ export class AssistwenSpire {
         if (!Array.isArray(b['restDays'])) return json({ error: 'invalid_rest_days' }, 400);
         const days: string[] = [];
         for (const d of b['restDays']) {
-          if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.trim())) {
-            return json({ error: 'invalid_rest_days' }, 400);
-          }
-          const clean = d.trim();
+          if (typeof d !== 'string') return json({ error: 'invalid_rest_days' }, 400);
+          const clean = parseStrictIsoDate(d);
+          if (!clean) return json({ error: 'invalid_rest_days' }, 400);
           if (!days.includes(clean)) days.push(clean);
         }
         input.restDays = days.sort();
@@ -1165,8 +1462,8 @@ export class AssistwenSpire {
         : typeof b['isoDate'] === 'string'
           ? b['isoDate']
           : new Date().toISOString().slice(0, 10);
-      const day = rawDate.trim().slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      const day = parseStrictIsoDate(rawDate);
+      if (!day) {
         return json({ error: 'invalid_rest_day' }, 400);
       }
       const action = b['action'];

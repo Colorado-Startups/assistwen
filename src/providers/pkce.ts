@@ -61,6 +61,8 @@ async function postTokenRequest(
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     throw new Error(`OAuth token exchange failed (HTTP ${res.status})`);

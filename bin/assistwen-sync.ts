@@ -4,7 +4,7 @@ import { loadIdentityConfig } from '../src/identity.ts';
 import { syncImapAccount } from '../src/sync/imap.ts';
 import { keychainPassword } from '../src/sync/keychain.ts';
 import {
-  fetchAppleCalDavEventsToMemory,
+  createAppleCalDavReader,
   parseSyncCliArgs,
   runCloudflareOnlySync,
 } from '../src/sync/edge-push.ts';
@@ -43,18 +43,10 @@ if (opts.mode === 'cloudflare-only') {
     hmacSecret,
     limit: opts.limit,
     readCalendarEvents: calDavUrl
-      ? async (acct) => {
-          const appPassword = await keychainPassword(acct.keychainService, acct.login);
-          const nowIso = new Date().toISOString();
-          const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
-          return fetchAppleCalDavEventsToMemory({
-            calDavUrl,
-            appleId: acct.login,
-            appPassword,
-            startIso: nowIso,
-            endIso: weekAheadIso,
-          });
-        }
+      ? createAppleCalDavReader({
+          calDavUrl,
+          getPassword: (acct) => keychainPassword(acct.keychainService, acct.login),
+        })
       : undefined,
     onAccountDone: (acct, res) => {
       process.stdout.write(
