@@ -99,7 +99,7 @@ export function rankScrollCandidates(
       const iworkBoost = iworkKind && IWORK_QUERY_TERMS[iworkKind].some((t) => queryTerms.has(t))
         ? IWORK_QUERY_BOOST
         : 0;
-      const score = matchedKeywords.length * 30 + recencyScore + iworkBoost;
+      const score = matchedKeywords.length * 100 + recencyScore + iworkBoost;
       return {
         scroll,
         score,
@@ -108,7 +108,7 @@ export function rankScrollCandidates(
         isIwork: iworkKind !== null,
       };
     })
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.matchedKeywords.length - a.matchedKeywords.length || b.score - a.score)
     .slice(0, Math.max(1, limit));
 }
 

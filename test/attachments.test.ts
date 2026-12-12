@@ -150,3 +150,41 @@ test('isIworkScroll tags .pages, .numbers, .key and boosts matching document/dec
   });
   assert.equal(docQuery[0]?.scroll.fileId, 'pages-1');
 });
+
+test('explicit keyword match always outranks newer unrelated iWork files under 5-result limit', () => {
+  const candidates: ScrollManifest[] = [
+    ...Array.from({ length: 5 }, (_, i) => ({
+      fileId: `unrelated-key-${i}`,
+      provider: 'icloud' as const,
+      name: `Weekly-Update-${i}.key`,
+      mimeType: 'application/vnd.apple.keynote',
+      sizeBytes: 900_000,
+      modifiedAt: '2026-12-10T19:55:00Z',
+      sharedExternal: false,
+    })),
+    {
+      fileId: 'atlas-pptx',
+      provider: 'onedrive',
+      name: 'Atlas.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      sizeBytes: 1_500_000,
+      modifiedAt: '2026-12-05T19:55:00Z',
+      sharedExternal: false,
+    },
+  ];
+
+  const ranked = rankScrollCandidates(
+    candidates,
+    {
+      subject: 'Atlas deck',
+      bodyText: 'Please send the Atlas deck.',
+      nowIso: '2026-12-10T20:00:00Z',
+    },
+    5,
+  );
+
+  assert.equal(ranked.length, 5);
+  assert.equal(ranked[0]?.scroll.fileId, 'atlas-pptx');
+  assert.ok(ranked.some((r) => r.scroll.fileId === 'atlas-pptx'));
+  assert.ok(ranked[0]!.score > ranked[1]!.score);
+});
