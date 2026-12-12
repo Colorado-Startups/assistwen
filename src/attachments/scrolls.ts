@@ -19,7 +19,10 @@ export interface RankedScroll {
   readonly score: number;
   readonly matchedKeywords: string[];
   readonly policy: 'inline' | 'upload_session' | 'share_link';
+  readonly isIwork: boolean;
 }
+
+export type IworkKind = 'pages' | 'numbers' | 'key';
 
 export interface ExternalLeakCheck {
   readonly isExternalLeak: boolean;
@@ -30,6 +33,36 @@ export interface ExternalLeakCheck {
 
 export const SCROLL_INLINE_BYTES = 3 * 1024 * 1024;
 export const SCROLL_UPLOAD_MAX_BYTES = 150 * 1024 * 1024;
+export const IWORK_QUERY_BOOST = 12;
+
+const IWORK_QUERY_TERMS: Readonly<Record<IworkKind, readonly string[]>> = {
+  pages: ['doc', 'docs', 'document', 'documents', 'memo', 'letter', 'report', 'pages', 'iwork'],
+  numbers: ['sheet', 'sheets', 'spreadsheet', 'spreadsheets', 'budget', 'table', 'numbers', 'iwork'],
+  key: ['deck', 'decks', 'slide', 'slides', 'presentation', 'keynote', 'key', 'iwork'],
+};
+
+function iworkKindOf(scroll: Pick<ScrollManifest, 'name'> & { readonly mimeType?: string }): IworkKind | null {
+  const lower = scroll.name.trim().toLowerCase();
+  if (lower.endsWith('.pages')) return 'pages';
+  if (lower.endsWith('.numbers')) return 'numbers';
+  if (lower.endsWith('.key')) return 'key';
+  const mime = (scroll.mimeType ?? '').trim().toLowerCase();
+  if (mime.includes('apple.pages') || mime.includes('iwork-pages')) return 'pages';
+  if (mime.includes('apple.numbers') || mime.includes('iwork-numbers')) return 'numbers';
+  if (mime.includes('apple.keynote') || mime.includes('iwork-keynote')) return 'key';
+  return null;
+}
+
+/** Returns true when a Drive scroll is an Apple iWork file (.pages, .numbers, .key). */
+export function isIworkScroll(scroll: Pick<ScrollManifest, 'name'> & { readonly mimeType?: string }): boolean {
+  return iworkKindOf(scroll) !== null;
+}
+
+const SCROLL_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'our', 'please', 'send',
+  'are', 'was', 'were', 'has', 'have', 'had', 'can', 'will', 'not', 'but', 'you',
+  'all', 'new', 'one', 'out', 'get', 'see', 'about', 'into', 'here', 'there',
+]);
 
 function tokenize(text: string): Set<string> {
   return new Set(
@@ -50,7 +83,7 @@ export function classifyAttachmentPolicy(sizeBytes: number): 'inline' | 'upload_
   return 'share_link';
 }
 
-/** Ranks recent Drive scroll manifests by thread keyword match and modification recency. */
+/** Ranks recent Drive scroll manifests by thread keyword match, iWork intent boost, and recency. */
 export function rankScrollCandidates(
   scrolls: readonly ScrollManifest[],
   context: { readonly subject: string; readonly bodyText: string; readonly nowIso?: string },
@@ -62,21 +95,26 @@ export function rankScrollCandidates(
   return scrolls
     .map((scroll) => {
       const nameTerms = tokenize(scroll.name);
-      const matchedKeywords = [...nameTerms].filter((t) => queryTerms.has(t));
+      const matchedKeywords = [...nameTerms].filter((t) => queryTerms.has(t) && !SCROLL_STOP_WORDS.has(t));
       const modMs = Date.parse(scroll.modifiedAt);
       const ageHours = Number.isFinite(modMs) && Number.isFinite(nowMs)
         ? Math.max(0, (nowMs - modMs) / 3_600_000)
         : 720;
       const recencyScore = Math.max(0, 40 - Math.min(40, Math.round(ageHours / 6)));
-      const score = matchedKeywords.length * 30 + recencyScore;
+      const iworkKind = iworkKindOf(scroll);
+      const iworkBoost = iworkKind && IWORK_QUERY_TERMS[iworkKind].some((t) => queryTerms.has(t))
+        ? IWORK_QUERY_BOOST
+        : 0;
+      const score = matchedKeywords.length * 100 + recencyScore + iworkBoost;
       return {
         scroll,
         score,
         matchedKeywords,
         policy: classifyAttachmentPolicy(scroll.sizeBytes),
+        isIwork: iworkKind !== null,
       };
     })
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.matchedKeywords.length - a.matchedKeywords.length || b.score - a.score)
     .slice(0, Math.max(1, limit));
 }
 

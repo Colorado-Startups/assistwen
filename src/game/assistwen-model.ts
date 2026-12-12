@@ -21,7 +21,12 @@ export type CharmId =
   | 'scroll_binder'
   | 'dawn_shield'
   | 'sweep_lantern'
-  | 'radiant_spire';
+  | 'radiant_spire'
+  | 'voice_mirror';
+
+export type JokerId = CharmId;
+
+export const MAX_ACTIVE_JOKERS = 3;
 
 export type RankKey =
   | 'dawnlight'
@@ -59,6 +64,7 @@ export const MIRROR_CHARMS: readonly CharmDef[] = [
   { id: 'dawn_shield', name: 'Dawn Shield', bonusLabel: 'Absorbs one combo break on recall' },
   { id: 'sweep_lantern', name: 'Sweep Lantern', bonusLabel: '+15 Clarity on verified Tier A/B cull' },
   { id: 'radiant_spire', name: 'Radiant Spire', bonusLabel: '3.0x multiplier on clean 5-card hand' },
+  { id: 'voice_mirror', name: 'Voice Mirror', bonusLabel: '+12 Clarity on unedited voice-aligned reply' },
 ];
 
 const VALID_CHARMS = new Set<string>(MIRROR_CHARMS.map((c) => c.id));
@@ -88,6 +94,14 @@ export const COMBO_MULTIPLIERS: Readonly<Record<string, { label: string; mult: n
   swift_reply: { label: 'Swift Reply', mult: 1.5, baseClarity: 30 },
   time_turner: { label: 'Time-Turner', mult: 2.0, baseClarity: 40 },
   radiant_full_house: { label: 'Radiant Full House', mult: 3.0, baseClarity: 60 },
+};
+
+export const INTENT_BASE_CLARITY: Readonly<Record<CardIntent, number>> = {
+  vip: 30,
+  calendar: 25,
+  scroll: 20,
+  sweep: 40,
+  draft: 15,
 };
 
 export const DECK_CULL_CLARITY = 50;
@@ -145,6 +159,9 @@ export interface SpireState {
   readonly accuracyShield: number;
   readonly maxShield: number;
   readonly charms: CharmId[];
+  readonly activeJokers: CharmId[];
+  readonly restDays: string[];
+  readonly styleAttunementPct: number;
   readonly cullsCount: number;
   readonly bossWaveIndex: number;
   readonly bossProgress: number;
@@ -183,6 +200,9 @@ export function createInitialSpireState(
     accuracyShield: 1,
     maxShield: 2,
     charms: ['dawn_shield'],
+    activeJokers: ['dawn_shield'],
+    restDays: [],
+    styleAttunementPct: 80,
     cullsCount: 0,
     bossWaveIndex: 0,
     bossProgress: 0,
@@ -257,12 +277,80 @@ function waveMatchesAction(
   }
 }
 
+/**
+ * Equips up to 3 Workflow Jokers into active slots with free swapping (SDT autonomy).
+ */
+export function equipJokers(
+  state: SpireState,
+  jokers: readonly CharmId[],
+  nowIso?: string,
+): SpireState {
+  const unique: CharmId[] = [];
+  for (const id of jokers) {
+    if (!VALID_CHARMS.has(id)) {
+      throw new Error(`Invalid workflow joker id: ${id}`);
+    }
+    if (!unique.includes(id)) {
+      unique.push(id);
+    }
+    if (unique.length >= MAX_ACTIVE_JOKERS) break;
+  }
+  return {
+    ...state,
+    activeJokers: unique,
+    updatedAt: nowIso ?? state.updatedAt,
+  };
+}
+
+/**
+ * Computes inbox Deck Purity percentage (0..100), rising as Deck Thinning / RFC 8058
+ * unsubscribes shrink non-human volume relative to human correspondence.
+ */
+export function computeDeckPurity(humanCount: number, totalCount: number): number {
+  if (!Number.isFinite(totalCount) || totalCount <= 0) return 100;
+  const safeHuman = Number.isFinite(humanCount) ? Math.max(0, Math.min(totalCount, humanCount)) : 0;
+  return Math.round((safeHuman / totalCount) * 100);
+}
+
+/**
+ * Updates Voice Mirror style attunement percentage (0..100) after a draft review.
+ */
+export function recordStyleAttunement(prevPct: number, acceptedUnedited: boolean): number {
+  const base = Number.isFinite(prevPct) ? Math.max(0, Math.min(100, Math.round(prevPct))) : 80;
+  const target = acceptedUnedited ? 100 : 0;
+  const ema = Math.round(base * 0.85 + target * 0.15);
+  if (acceptedUnedited) {
+    return base >= 100 ? 100 : Math.min(100, Math.max(base + 1, ema));
+  }
+  return base <= 0 ? 0 : Math.max(0, Math.min(base - 1, ema));
+}
+
+/**
+ * Toggles a Sabbath / Rest Day ISO date (`YYYY-MM-DD`) while preserving streakDays intact.
+ */
+export function toggleRestDay(state: SpireState, isoDate: string, nowIso?: string): SpireState {
+  const day = isoDate.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    throw new Error(`Invalid ISO rest day date: ${isoDate}`);
+  }
+  const exists = state.restDays.includes(day);
+  const restDays = exists
+    ? state.restDays.filter((d) => d !== day)
+    : [...state.restDays, day].sort();
+  return {
+    ...state,
+    restDays,
+    streakDays: state.streakDays,
+    updatedAt: nowIso ?? state.updatedAt,
+  };
+}
+
 /** Applies one player triage/reply/calendar/scroll/cull action and returns updated Spire state + rewards. */
 export function applyTriageAction(
   state: SpireState,
   cardId: string,
   action: TriageAction,
-  options: { nowIso: string; verifiedCull?: boolean } = { nowIso: '2026-12-10T00:00:00Z' },
+  options: { nowIso: string; verifiedCull?: boolean; uneditedReply?: boolean } = { nowIso: '2026-12-10T00:00:00Z' },
 ): DispatchOutcome {
   const card = state.hand.find((c) => c.id === cardId);
   if (!card) {
@@ -304,7 +392,12 @@ export function applyTriageAction(
   }
 
   const combo = COMBO_MULTIPLIERS[comboKey]!;
-  let clarityDelta = Math.round(combo.baseClarity * combo.mult);
+  const verifiedCull = options.verifiedCull !== false;
+  const unverifiedCull = action === 'unsubscribe' && !verifiedCull;
+  const baseClarity = fullHouseQualified || unverifiedCull
+    ? combo.baseClarity
+    : INTENT_BASE_CLARITY[card.intent];
+  let clarityDelta = Math.round(baseClarity * combo.mult);
 
   const charms = [...state.charms];
   const unlockedCharms: CharmId[] = [];
@@ -314,19 +407,22 @@ export function applyTriageAction(
       unlockedCharms.push(id);
     }
   };
+  const hasBonus = (id: CharmId): boolean => charms.includes(id) || state.activeJokers.includes(id);
 
   let cullsCount = state.cullsCount;
-  const verifiedCull = options.verifiedCull !== false;
   if (action === 'unsubscribe' && verifiedCull) {
     cullsCount += 1;
     clarityDelta += DECK_CULL_CLARITY;
-    if (charms.includes('sweep_lantern')) clarityDelta += 15;
+    if (hasBonus('sweep_lantern')) clarityDelta += 15;
     if (cullsCount >= 3) grantCharm('sweep_lantern');
   }
 
   if ((action === 'reply' || action === 'full_house') && card.intent === 'vip') {
-    if (charms.includes('vip_beacon')) clarityDelta += 10;
+    if (hasBonus('vip_beacon')) clarityDelta += 10;
     grantCharm('vip_beacon');
+  }
+  if ((action === 'reply' || action === 'full_house') && hasBonus('voice_mirror') && options.uneditedReply === true) {
+    clarityDelta += 12;
   }
   if (action === 'schedule' || fullHouseQualified) grantCharm('chrono_glass');
   const attachesScroll = action === 'attach_scroll' || fullHouseQualified || (action === 'full_house' && card.intent === 'scroll');
@@ -359,6 +455,11 @@ export function applyTriageAction(
     grantCharm('radiant_spire');
   }
 
+  const nextStyleAttunement =
+    (action === 'reply' || action === 'full_house') && options.uneditedReply !== undefined
+      ? recordStyleAttunement(state.styleAttunementPct, options.uneditedReply)
+      : state.styleAttunementPct;
+
   const nextState: SpireState = {
     ...state,
     clarityXp: nextClarity,
@@ -366,6 +467,7 @@ export function applyTriageAction(
     handClears: state.handClears + 1,
     accuracyShield,
     charms,
+    styleAttunementPct: nextStyleAttunement,
     cullsCount,
     bossWaveIndex,
     bossProgress,
@@ -512,6 +614,28 @@ export function parseSpireState(raw: string): SpireState {
     return c as CharmId;
   });
 
+  const rawJokers = parsed['activeJokers'];
+  if (rawJokers !== undefined && (!Array.isArray(rawJokers) || rawJokers.length > MAX_ACTIVE_JOKERS)) {
+    throw new Error('Invalid activeJokers list in spire.json');
+  }
+  const activeJokers: CharmId[] = rawJokers === undefined
+    ? ['dawn_shield']
+    : rawJokers.map((j) => {
+        if (typeof j !== 'string' || !VALID_CHARMS.has(j)) throw new Error('Invalid activeJokers entry in spire.json');
+        return j as CharmId;
+      });
+
+  const rawRestDays = parsed['restDays'];
+  if (rawRestDays !== undefined && !Array.isArray(rawRestDays)) {
+    throw new Error('Invalid restDays list in spire.json');
+  }
+  const restDays: string[] = (rawRestDays ?? []).map((d) => {
+    if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      throw new Error('Invalid restDays entry in spire.json');
+    }
+    return d;
+  });
+
   const rawHand = parsed['hand'];
   if (rawHand !== undefined && !Array.isArray(rawHand)) throw new Error('Invalid hand array');
   const hand: HandCard[] = (rawHand ?? []).map((item) => {
@@ -594,6 +718,9 @@ export function parseSpireState(raw: string): SpireState {
     accuracyShield: readNonNegInt(parsed['accuracyShield'], 0, 10),
     maxShield: readNonNegInt(parsed['maxShield'], 2, 10),
     charms,
+    activeJokers,
+    restDays,
+    styleAttunementPct: readNonNegInt(parsed['styleAttunementPct'], 80, 100),
     cullsCount: readNonNegInt(parsed['cullsCount'], 0),
     bossWaveIndex: readNonNegInt(parsed['bossWaveIndex'], 0, STORM_BOSS_WAVES.length),
     bossProgress: readNonNegInt(parsed['bossProgress'], 0, 10),

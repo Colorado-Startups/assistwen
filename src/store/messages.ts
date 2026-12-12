@@ -62,6 +62,51 @@ export interface ApprovalItemRow {
   createdAt?: string;
 }
 
+export interface ContactRow {
+  email: string;
+  name?: string | null;
+  orgDomain: string;
+  vipTier?: number;
+  responseSlaHours?: number;
+  threadCount?: number;
+  lastContactAt?: string | null;
+  provider?: string;
+  notes?: string | null;
+}
+
+export interface ContactRecord {
+  email: string;
+  name: string | null;
+  orgDomain: string;
+  vipTier: number;
+  responseSlaHours: number;
+  threadCount: number;
+  lastContactAt: string | null;
+  provider: string;
+  notes: string | null;
+}
+
+export interface PersonaProfileInput {
+  initiativesMd?: string;
+  styleMd?: string;
+  standingReplies?: Record<string, string>;
+  styleAttunementPct?: number;
+  activeJokers?: string[];
+  restDays?: string[];
+  updatedAt?: string;
+}
+
+export interface PersonaProfile {
+  id: 1;
+  initiativesMd: string;
+  styleMd: string;
+  standingReplies: Record<string, string>;
+  styleAttunementPct: number;
+  activeJokers: string[];
+  restDays: string[];
+  updatedAt: string;
+}
+
 /** Normalised thread key: subject stripped of reply/forward prefixes. */
 export function threadKeyFor(subject: string): string {
   return subject
@@ -259,5 +304,145 @@ export function decideApproval(
       ...allowed,
     );
     return true;
+  });
+}
+
+function parseJsonSafe<T>(raw: string | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Upserts a VIP/relationship contact row into portable `Sql` storage. */
+export function upsertContact(sql: Sql, contact: ContactRow): void {
+  sql.run(
+    `INSERT INTO contacts (
+      email, name, org_domain, vip_tier, response_sla_hours, thread_count, last_contact_at, provider, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (email) DO UPDATE SET
+      name = COALESCE(excluded.name, contacts.name),
+      org_domain = excluded.org_domain,
+      vip_tier = excluded.vip_tier,
+      response_sla_hours = excluded.response_sla_hours,
+      thread_count = excluded.thread_count,
+      last_contact_at = COALESCE(excluded.last_contact_at, contacts.last_contact_at),
+      provider = excluded.provider,
+      notes = COALESCE(excluded.notes, contacts.notes)`,
+    contact.email.trim().toLowerCase(),
+    contact.name ?? null,
+    contact.orgDomain.trim().toLowerCase(),
+    contact.vipTier ?? 0,
+    contact.responseSlaHours ?? 24,
+    contact.threadCount ?? 0,
+    contact.lastContactAt ?? null,
+    contact.provider ?? 'google',
+    contact.notes ?? null,
+  );
+}
+
+/** Lists VIP contacts at or above `minVipTier`, ordered by tier and thread frequency. */
+export function listVipContacts(sql: Sql, minVipTier = 1, limit = 50): ContactRecord[] {
+  const rows = sql.all<{
+    email: string;
+    name: string | null;
+    org_domain: string;
+    vip_tier: number;
+    response_sla_hours: number;
+    thread_count: number;
+    last_contact_at: string | null;
+    provider: string;
+    notes: string | null;
+  }>(
+    `SELECT email, name, org_domain, vip_tier, response_sla_hours, thread_count, last_contact_at, provider, notes
+     FROM contacts
+     WHERE vip_tier >= ?
+     ORDER BY vip_tier DESC, thread_count DESC, email ASC
+     LIMIT ?`,
+    minVipTier,
+    limit,
+  );
+  return rows.map((r) => ({
+    email: r.email,
+    name: r.name,
+    orgDomain: r.org_domain,
+    vipTier: r.vip_tier,
+    responseSlaHours: r.response_sla_hours,
+    threadCount: r.thread_count,
+    lastContactAt: r.last_contact_at,
+    provider: r.provider,
+    notes: r.notes,
+  }));
+}
+
+/** Reads the single owner persona profile row (`id = 1`), or returns null when uninitialized. */
+export function getPersonaProfile(sql: Sql): PersonaProfile | null {
+  const rows = sql.all<{
+    id: number;
+    initiatives_md: string;
+    style_md: string;
+    standing_replies_json: string;
+    style_attunement_pct: number;
+    active_jokers_json: string;
+    rest_days_json: string;
+    updated_at: string;
+  }>(
+    `SELECT id, initiatives_md, style_md, standing_replies_json, style_attunement_pct,
+            active_jokers_json, rest_days_json, updated_at
+     FROM persona_profile
+     WHERE id = 1`,
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    id: 1,
+    initiativesMd: row.initiatives_md,
+    styleMd: row.style_md,
+    standingReplies: parseJsonSafe<Record<string, string>>(row.standing_replies_json, {}),
+    styleAttunementPct: row.style_attunement_pct,
+    activeJokers: parseJsonSafe<string[]>(row.active_jokers_json, ['dawn_shield']),
+    restDays: parseJsonSafe<string[]>(row.rest_days_json, []),
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Upserts the single owner persona profile row (`id = 1`), preserving omitted fields on update. */
+export function upsertPersonaProfile(sql: Sql, profile: PersonaProfileInput): void {
+  sql.transaction(() => {
+    const existing = getPersonaProfile(sql);
+    const initiativesMd = profile.initiativesMd ?? existing?.initiativesMd ?? '';
+    const styleMd = profile.styleMd ?? existing?.styleMd ?? '';
+    const standingReplies = profile.standingReplies ?? existing?.standingReplies ?? {};
+    const styleAttunementPct = Math.max(
+      0,
+      Math.min(100, Math.round(profile.styleAttunementPct ?? existing?.styleAttunementPct ?? 80)),
+    );
+    const activeJokers = profile.activeJokers ?? existing?.activeJokers ?? ['dawn_shield'];
+    const restDays = profile.restDays ?? existing?.restDays ?? [];
+    const updatedAt = profile.updatedAt ?? new Date().toISOString();
+
+    sql.run(
+      `INSERT INTO persona_profile (
+        id, initiatives_md, style_md, standing_replies_json, style_attunement_pct,
+        active_jokers_json, rest_days_json, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET
+        initiatives_md = excluded.initiatives_md,
+        style_md = excluded.style_md,
+        standing_replies_json = excluded.standing_replies_json,
+        style_attunement_pct = excluded.style_attunement_pct,
+        active_jokers_json = excluded.active_jokers_json,
+        rest_days_json = excluded.rest_days_json,
+        updated_at = excluded.updated_at`,
+      initiativesMd,
+      styleMd,
+      JSON.stringify(standingReplies),
+      styleAttunementPct,
+      JSON.stringify(activeJokers),
+      JSON.stringify(restDays),
+      updatedAt,
+    );
   });
 }
