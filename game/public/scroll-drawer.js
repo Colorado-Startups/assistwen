@@ -135,6 +135,7 @@ export function mountScrollDrawer(container, data, callbacks) {
             card.append(cardHead);
             const stageBtn = makeEl(doc, 'button', 'btn-primary', 'Stage Scroll Proposal');
             stageBtn.type = 'button';
+            stageBtn.setAttribute('aria-label', `Stage Scroll Proposal for ${info.name} (${info.policy})`);
             stageBtn.addEventListener('click', () => callbacks.onAttachScroll(scroll));
             card.append(stageBtn);
             list.append(card);

@@ -119,17 +119,17 @@ export function computeCullProgress(
 ): CullProgressSummary {
   const culledSet = new Set(culledAddrs.map((a) => a.trim().toLowerCase()).filter((a) => a.length > 0));
   const remaining = noiseSenders.filter((s) => !culledSet.has(s.addr.trim().toLowerCase()));
-  const culledCount = Math.max(culledSet.size, noiseSenders.length - remaining.length);
+  const matchedCulled = noiseSenders.length - remaining.length;
   const basePurity = clampPct(deckPurityPct, 0);
-  const ratio = noiseSenders.length > 0 ? Math.min(1, culledCount / noiseSenders.length) : 0;
-  const purityPct = culledCount > 0 ? Math.round(basePurity + (100 - basePurity) * ratio) : basePurity;
+  const ratio = noiseSenders.length > 0 ? Math.min(1, matchedCulled / noiseSenders.length) : 0;
+  const purityPct = matchedCulled > 0 ? Math.round(basePurity + (100 - basePurity) * ratio) : basePurity;
   const remainingMessages = remaining.reduce((sum, s) => sum + Math.max(0, Number(s.count) || 0), 0);
   return {
     purityPct,
     remainingNoiseCount: remaining.length,
     remainingMessages,
-    culledCount,
-    earnedClarityXp: culledCount * CULL_CLARITY_XP,
+    culledCount: matchedCulled,
+    earnedClarityXp: matchedCulled * CULL_CLARITY_XP,
     potentialClarityXp: remaining.length * CULL_CLARITY_XP,
   };
 }
@@ -172,143 +172,147 @@ export function mountStyleQuest(
       styleAttunementPct,
     });
 
-  const renderQuest = () => {
-    const draft = buildDraftPersona();
-    const cull = computeCullProgress(data.deckPurityPct, data.noiseSenders, [...culledAddrs]);
+  const root = makeEl(doc, 'section', 'arena-style-quest');
 
-    const root = makeEl(doc, 'section', 'arena-style-quest');
+  const questBox = makeEl(doc, 'div', 'panel-box');
+  const questHead = makeEl(doc, 'div', 'pane-head');
+  questHead.append(makeEl(doc, 'h2', '', '2-Minute Style & Initiatives Quest'));
+  questHead.append(makeEl(doc, 'span', 'pill shield', `Style Attunement ${initial.styleAttunementPct}%`));
+  questBox.append(questHead);
 
-    const questBox = makeEl(doc, 'div', 'panel-box');
-    const questHead = makeEl(doc, 'div', 'pane-head');
-    questHead.append(makeEl(doc, 'h2', '', '2-Minute Style & Initiatives Quest'));
-    questHead.append(makeEl(doc, 'span', 'pill shield', `Style Attunement ${draft.styleAttunementPct}%`));
-    questBox.append(questHead);
+  const summaryEl = makeEl(doc, 'p', 'sub', initial.styleSummary);
+  questBox.append(summaryEl);
 
-    const summaryEl = makeEl(doc, 'p', 'sub', draft.styleSummary);
-    questBox.append(summaryEl);
-
-    const addSlider = (
-      label: string,
-      value: number,
-      onChange: (next: number) => void,
-    ) => {
-      const row = makeEl(doc, 'div', 'hand-card');
-      const valText = makeEl(doc, 'strong', '', `${label}: ${value}/5`);
-      const input = makeEl(doc, 'input', '');
-      input.type = 'range';
-      input.min = '1';
-      input.max = '5';
-      input.step = '1';
-      input.value = String(value);
-      input.setAttribute('aria-label', label);
-      input.addEventListener('input', () => {
-        onChange(clampScale(Number(input.value), value));
-        valText.textContent = `${label}: ${clampScale(Number(input.value), value)}/5`;
-        summaryEl.textContent = buildDraftPersona().styleSummary;
-      });
-      row.append(valText, input);
-      questBox.append(row);
-    };
-
-    addSlider('Brevity', brevity, (n) => {
-      brevity = n;
+  const addSlider = (label: string, initialValue: number, onChange: (next: number) => void) => {
+    const row = makeEl(doc, 'div', 'hand-card');
+    const valText = makeEl(doc, 'strong', '', `${label}: ${initialValue}/5`);
+    const input = makeEl(doc, 'input', '');
+    input.type = 'range';
+    input.min = '1';
+    input.max = '5';
+    input.step = '1';
+    input.value = String(initialValue);
+    input.setAttribute('aria-label', label);
+    input.addEventListener('input', () => {
+      const nextVal = clampScale(Number(input.value), initialValue);
+      onChange(nextVal);
+      valText.textContent = `${label}: ${nextVal}/5`;
+      summaryEl.textContent = buildDraftPersona().styleSummary;
     });
-    addSlider('Warmth', warmth, (n) => {
-      warmth = n;
-    });
-    addSlider('Directness', directness, (n) => {
-      directness = n;
-    });
+    row.append(valText, input);
+    questBox.append(row);
+  };
 
-    const initSection = makeEl(doc, 'div', 'panel-box');
-    initSection.append(makeEl(doc, 'strong', '', 'Active Initiatives'));
-    const initList = makeEl(doc, 'div', 'chip-row');
+  addSlider('Brevity', brevity, (n) => {
+    brevity = n;
+  });
+  addSlider('Warmth', warmth, (n) => {
+    warmth = n;
+  });
+  addSlider('Directness', directness, (n) => {
+    directness = n;
+  });
+
+  const initSection = makeEl(doc, 'div', 'panel-box');
+  initSection.append(makeEl(doc, 'strong', '', 'Active Initiatives'));
+  const initList = makeEl(doc, 'div', 'chip-row');
+
+  const addRow = makeEl(doc, 'div', 'controls');
+  const initInput = makeEl(doc, 'input', '');
+  initInput.type = 'text';
+  initInput.placeholder = 'Add active initiative (e.g. Q4 Launch)';
+  initInput.setAttribute('aria-label', 'New initiative');
+  const addInitBtn = makeEl(doc, 'button', 'btn-secondary', 'Add Initiative');
+  addInitBtn.type = 'button';
+  addRow.append(initInput, addInitBtn);
+  initSection.append(initList, addRow);
+  questBox.append(initSection);
+
+  const saveBtn = makeEl(doc, 'button', 'btn-primary', 'Save Persona');
+  saveBtn.type = 'button';
+  saveBtn.addEventListener('click', () => callbacks.onSavePersona(buildDraftPersona()));
+  questBox.append(saveBtn);
+  root.append(questBox);
+
+  const cullBox = makeEl(doc, 'div', 'panel-box');
+  const cullHead = makeEl(doc, 'div', 'pane-head');
+  cullHead.append(makeEl(doc, 'h2', '', 'Weekly Prune & Purge'));
+  const cullPill = makeEl(doc, 'span', 'pill shield', '');
+  cullHead.append(cullPill);
+  cullBox.append(cullHead);
+
+  const track = makeEl(doc, 'div', 'meter-track');
+  const fill = makeEl(doc, 'div', 'meter-fill');
+  track.append(fill);
+  cullBox.append(track);
+
+  const noiseList = makeEl(doc, 'div', 'hand-list');
+  cullBox.append(noiseList);
+  root.append(cullBox);
+
+  const renderInitiatives = () => {
+    summaryEl.textContent = buildDraftPersona().styleSummary;
     if (initiatives.length === 0) {
-      initList.append(makeEl(doc, 'span', 'sub', 'No active initiatives configured.'));
-    } else {
-      for (let i = 0; i < initiatives.length; i += 1) {
-        const title = initiatives[i] ?? '';
-        const chip = makeEl(doc, 'span', 'badge', title);
-        const rmBtn = makeEl(doc, 'button', 'btn-secondary', 'Remove');
-        rmBtn.type = 'button';
-        rmBtn.addEventListener('click', () => {
-          initiatives = initiatives.filter((_, idx) => idx !== i);
-          renderQuest();
-        });
-        chip.append(doc.createTextNode(' '), rmBtn);
-        initList.append(chip);
-      }
+      initList.replaceChildren(makeEl(doc, 'span', 'sub', 'No active initiatives configured.'));
+      return;
     }
+    const chips: HTMLElement[] = [];
+    for (let i = 0; i < initiatives.length; i += 1) {
+      const title = initiatives[i] ?? '';
+      const chip = makeEl(doc, 'span', 'badge', title);
+      const rmBtn = makeEl(doc, 'button', 'btn-secondary', 'Remove');
+      rmBtn.type = 'button';
+      rmBtn.setAttribute('aria-label', `Remove initiative ${title}`);
+      rmBtn.addEventListener('click', () => {
+        initiatives = initiatives.filter((_, idx) => idx !== i);
+        renderInitiatives();
+      });
+      chip.append(doc.createTextNode(' '), rmBtn);
+      chips.push(chip);
+    }
+    initList.replaceChildren(...chips);
+  };
 
-    const addRow = makeEl(doc, 'div', 'controls');
-    const initInput = makeEl(doc, 'input', '');
-    initInput.type = 'text';
-    initInput.placeholder = 'Add active initiative (e.g. Q4 Launch)';
-    initInput.setAttribute('aria-label', 'New initiative');
-    const addInitBtn = makeEl(doc, 'button', 'btn-secondary', 'Add Initiative');
-    addInitBtn.type = 'button';
-    addInitBtn.addEventListener('click', () => {
-      const next = initInput.value.trim();
-      if (!next) return;
-      initiatives = [...initiatives, next];
-      renderQuest();
-    });
-    addRow.append(initInput, addInitBtn);
-    initSection.append(initList, addRow);
-    questBox.append(initSection);
-
-    const saveBtn = makeEl(doc, 'button', 'btn-primary', 'Save Persona');
-    saveBtn.type = 'button';
-    saveBtn.addEventListener('click', () => callbacks.onSavePersona(buildDraftPersona()));
-    questBox.append(saveBtn);
-    root.append(questBox);
-
-    const cullBox = makeEl(doc, 'div', 'panel-box');
-    const cullHead = makeEl(doc, 'div', 'pane-head');
-    cullHead.append(makeEl(doc, 'h2', '', 'Weekly Prune & Purge'));
-    cullHead.append(
-      makeEl(
-        doc,
-        'span',
-        'pill shield',
-        `Deck Purity ${cull.purityPct}% | +${cull.earnedClarityXp} XP earned`,
-      ),
-    );
-    cullBox.append(cullHead);
-
-    const track = makeEl(doc, 'div', 'meter-track');
-    const fill = makeEl(doc, 'div', 'meter-fill');
+  const renderNoise = () => {
+    const cull = computeCullProgress(data.deckPurityPct, data.noiseSenders, [...culledAddrs]);
+    cullPill.textContent = `Deck Purity ${cull.purityPct}% | +${cull.earnedClarityXp} XP earned`;
     fill.style.width = `${cull.purityPct}%`;
-    track.append(fill);
-    cullBox.append(track);
 
-    const noiseList = makeEl(doc, 'div', 'hand-list');
     const remainingSenders = data.noiseSenders.filter(
       (s) => !culledAddrs.has(s.addr.trim().toLowerCase()),
     );
     if (remainingSenders.length === 0) {
-      noiseList.append(makeEl(doc, 'p', 'sub', 'Deck purified. No repeating noise senders left.'));
-    } else {
-      for (const sender of remainingSenders) {
-        const card = makeEl(doc, 'div', 'hand-card');
-        card.append(makeEl(doc, 'strong', '', sender.addr));
-        card.append(makeEl(doc, 'div', 'sub', `${sender.count} messages | ${sender.subject}`));
-        const cullBtn = makeEl(doc, 'button', 'btn-warn', `Cull (+${CULL_CLARITY_XP} Clarity XP)`);
-        cullBtn.type = 'button';
-        cullBtn.addEventListener('click', () => {
-          culledAddrs.add(sender.addr.trim().toLowerCase());
-          callbacks.onCullSender(sender.addr);
-          renderQuest();
-        });
-        card.append(cullBtn);
-        noiseList.append(card);
-      }
+      noiseList.replaceChildren(makeEl(doc, 'p', 'sub', 'Deck purified. No repeating noise senders left.'));
+      return;
     }
-    cullBox.append(noiseList);
-    root.append(cullBox);
-
-    container.replaceChildren(root);
+    const cards: HTMLElement[] = [];
+    for (const sender of remainingSenders) {
+      const card = makeEl(doc, 'div', 'hand-card');
+      card.append(makeEl(doc, 'strong', '', sender.addr));
+      card.append(makeEl(doc, 'div', 'sub', `${sender.count} messages | ${sender.subject}`));
+      const cullBtn = makeEl(doc, 'button', 'btn-warn', `Cull (+${CULL_CLARITY_XP} Clarity XP)`);
+      cullBtn.type = 'button';
+      cullBtn.setAttribute('aria-label', `Cull ${sender.addr} for +${CULL_CLARITY_XP} Clarity XP`);
+      cullBtn.addEventListener('click', () => {
+        culledAddrs.add(sender.addr.trim().toLowerCase());
+        callbacks.onCullSender(sender.addr);
+        renderNoise();
+      });
+      card.append(cullBtn);
+      cards.push(card);
+    }
+    noiseList.replaceChildren(...cards);
   };
 
-  renderQuest();
+  addInitBtn.addEventListener('click', () => {
+    const next = initInput.value.trim();
+    if (!next) return;
+    initiatives = [...initiatives, next];
+    initInput.value = '';
+    renderInitiatives();
+  });
+
+  container.replaceChildren(root);
+  renderInitiatives();
+  renderNoise();
 }

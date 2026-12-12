@@ -88,71 +88,80 @@ export function mountContactsHub(container, data, callbacks) {
         const override = vipOverrides.get(norm.addr);
         return override === undefined ? norm : { ...norm, vipTier: override };
     });
-    const renderHub = () => {
-        const ranked = rankContactsForHub(currentContacts(), { query: searchQuery, vipOnly });
-        const allNormalized = currentContacts().map(normalizeHubContact);
+    const root = makeEl(doc, 'section', 'arena-contacts-hub');
+    const head = makeEl(doc, 'div', 'pane-head');
+    head.append(makeEl(doc, 'h2', '', 'VIP Contacts Hub'));
+    const countPill = makeEl(doc, 'span', 'pill shield', '');
+    head.append(countPill);
+    root.append(head);
+    const filterRow = makeEl(doc, 'div', 'controls');
+    const searchInput = makeEl(doc, 'input', '');
+    searchInput.type = 'search';
+    searchInput.placeholder = 'Filter by name, email, or domain';
+    searchInput.setAttribute('aria-label', 'Filter contacts');
+    const vipToggleBtn = makeEl(doc, 'button', 'btn-secondary', 'VIP Only');
+    vipToggleBtn.type = 'button';
+    vipToggleBtn.setAttribute('aria-pressed', 'false');
+    filterRow.append(searchInput, vipToggleBtn);
+    root.append(filterRow);
+    const list = makeEl(doc, 'div', 'hand-list');
+    root.append(list);
+    const renderList = () => {
+        const allNormalized = currentContacts()
+            .map(normalizeHubContact)
+            .filter((c) => c.addr.length > 0);
         const vipCount = allNormalized.filter((c) => c.vipTier > 0).length;
-        const root = makeEl(doc, 'section', 'arena-contacts-hub');
-        const head = makeEl(doc, 'div', 'pane-head');
-        head.append(makeEl(doc, 'h2', '', 'VIP Contacts Hub'));
-        head.append(makeEl(doc, 'span', 'pill shield', `${vipCount} VIP / ${allNormalized.length} Total`));
-        root.append(head);
-        const filterRow = makeEl(doc, 'div', 'controls');
-        const searchInput = makeEl(doc, 'input', '');
-        searchInput.type = 'search';
-        searchInput.placeholder = 'Filter by name, email, or domain';
-        searchInput.value = searchQuery;
-        searchInput.setAttribute('aria-label', 'Filter contacts');
-        searchInput.addEventListener('input', () => {
-            searchQuery = searchInput.value;
-            renderHub();
-        });
-        const vipToggleBtn = makeEl(doc, 'button', 'btn-secondary', vipOnly ? 'Showing VIP Only' : 'VIP Only');
-        vipToggleBtn.type = 'button';
+        countPill.textContent = `${vipCount} VIP / ${allNormalized.length} Total`;
+        vipToggleBtn.textContent = vipOnly ? 'Showing VIP Only' : 'VIP Only';
         vipToggleBtn.setAttribute('aria-pressed', String(vipOnly));
-        vipToggleBtn.addEventListener('click', () => {
-            vipOnly = !vipOnly;
-            renderHub();
-        });
-        filterRow.append(searchInput, vipToggleBtn);
-        root.append(filterRow);
-        const list = makeEl(doc, 'div', 'hand-list');
+        const ranked = rankContactsForHub(allNormalized, { query: searchQuery, vipOnly });
         if (ranked.length === 0) {
-            list.append(makeEl(doc, 'p', 'sub', 'No contacts match the active filter.'));
+            list.replaceChildren(makeEl(doc, 'p', 'sub', 'No contacts match the active filter.'));
+            return;
         }
-        else {
-            for (const contact of ranked) {
-                const card = makeEl(doc, 'div', 'hand-card');
-                const cardHead = makeEl(doc, 'div', 'pane-head');
-                cardHead.append(makeEl(doc, 'strong', '', contact.displayName));
-                const badgeCls = contact.vipTier > 0 ? 'pill shield' : 'pill';
-                cardHead.append(makeEl(doc, 'span', badgeCls, formatVipTierBadge(contact.vipTier)));
-                card.append(cardHead);
-                card.append(makeEl(doc, 'div', 'meta', `${contact.addr} | ${contact.orgDomain || 'unknown domain'}`));
-                const lastLabel = contact.lastReplyAt || 'No recent reply';
-                card.append(makeEl(doc, 'div', 'sub', `Replies: ${contact.replyCount} | Last reply: ${lastLabel}`));
-                const actions = makeEl(doc, 'div', 'action-bar');
-                const nextTier = nextVipTier(contact.vipTier);
-                const toggleBtn = makeEl(doc, 'button', contact.vipTier > 0 ? 'btn-secondary' : 'btn-primary', contact.vipTier > 0 ? 'Remove VIP' : 'Promote VIP');
-                toggleBtn.type = 'button';
-                toggleBtn.addEventListener('click', () => {
-                    vipOverrides.set(contact.addr, nextTier);
-                    callbacks.onToggleVip(contact.addr, nextTier);
-                    renderHub();
-                });
-                actions.append(toggleBtn);
-                if (callbacks.onFilterSender) {
-                    const filterBtn = makeEl(doc, 'button', 'btn-secondary', 'Filter Threads');
-                    filterBtn.type = 'button';
-                    filterBtn.addEventListener('click', () => callbacks.onFilterSender?.(contact.addr));
-                    actions.append(filterBtn);
-                }
-                card.append(actions);
-                list.append(card);
+        const cards = [];
+        for (const contact of ranked) {
+            const card = makeEl(doc, 'div', 'hand-card');
+            const cardHead = makeEl(doc, 'div', 'pane-head');
+            cardHead.append(makeEl(doc, 'strong', '', contact.displayName));
+            const badgeCls = contact.vipTier > 0 ? 'pill shield' : 'pill';
+            cardHead.append(makeEl(doc, 'span', badgeCls, formatVipTierBadge(contact.vipTier)));
+            card.append(cardHead);
+            card.append(makeEl(doc, 'div', 'meta', `${contact.addr} | ${contact.orgDomain || 'unknown domain'}`));
+            const lastLabel = contact.lastReplyAt || 'No recent reply';
+            card.append(makeEl(doc, 'div', 'sub', `Replies: ${contact.replyCount} | Last reply: ${lastLabel}`));
+            const actions = makeEl(doc, 'div', 'action-bar');
+            const nextTier = nextVipTier(contact.vipTier);
+            const toggleLabel = contact.vipTier > 0 ? 'Remove VIP' : 'Promote VIP';
+            const toggleBtn = makeEl(doc, 'button', contact.vipTier > 0 ? 'btn-secondary' : 'btn-primary', toggleLabel);
+            toggleBtn.type = 'button';
+            toggleBtn.setAttribute('aria-label', `${toggleLabel} for ${contact.displayName} (${contact.addr})`);
+            toggleBtn.addEventListener('click', () => {
+                vipOverrides.set(contact.addr, nextTier);
+                callbacks.onToggleVip(contact.addr, nextTier);
+                renderList();
+            });
+            actions.append(toggleBtn);
+            if (callbacks.onFilterSender) {
+                const filterBtn = makeEl(doc, 'button', 'btn-secondary', 'Filter Threads');
+                filterBtn.type = 'button';
+                filterBtn.setAttribute('aria-label', `Filter threads from ${contact.displayName} (${contact.addr})`);
+                filterBtn.addEventListener('click', () => callbacks.onFilterSender?.(contact.addr));
+                actions.append(filterBtn);
             }
+            card.append(actions);
+            cards.push(card);
         }
-        root.append(list);
-        container.replaceChildren(root);
+        list.replaceChildren(...cards);
     };
-    renderHub();
+    searchInput.addEventListener('input', () => {
+        searchQuery = searchInput.value;
+        renderList();
+    });
+    vipToggleBtn.addEventListener('click', () => {
+        vipOnly = !vipOnly;
+        renderList();
+    });
+    container.replaceChildren(root);
+    renderList();
 }

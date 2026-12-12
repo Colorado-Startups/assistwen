@@ -16,6 +16,7 @@ interface MockElement {
   min: string;
   max: string;
   step: string;
+  disabled: boolean;
   style: Record<string, string>;
   attrs: Record<string, string>;
   children: Array<MockElement | MockText>;
@@ -55,6 +56,7 @@ function createMockDocument(): { doc: MockDocument; container: MockElement } {
         min: '',
         max: '',
         step: '',
+        disabled: false,
         style: {},
         attrs: {},
         children: [],
@@ -78,6 +80,7 @@ function createMockDocument(): { doc: MockDocument; container: MockElement } {
           this.children = [...nodes];
         },
         click() {
+          if (this.disabled) return;
           for (const fn of this.listeners['click'] ?? []) fn();
         },
         triggerInput(val: string) {
@@ -351,6 +354,154 @@ test('scroll-drawer.js classifies iWork/size policies, detects external leak ris
 
   const stageBtns = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Stage Scroll Proposal');
   assert.equal(stageBtns.length, 3);
+  assert.match(stageBtns[0]?.getAttribute('aria-label') ?? '', /Board-Memo\.pages/);
   stageBtns[0]?.click();
   assert.equal(staged.length, 1);
+});
+
+test('chrono-grid.js keeps multi-day schedule green below 70%/day, isolates Day View slots, disables blocked slots, and toggles focus locally', async () => {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_DIR, 'chrono-grid.js')).href);
+
+  // Two days each with 4h (240m / 480m = 50% < 70%) must stay safe/green in Week View.
+  const multiDayEvents = [
+    { id: 'd1', title: 'Day 1 Sync', startAt: '2026-12-14T15:00:00Z', endAt: '2026-12-14T19:00:00Z' },
+    { id: 'd2', title: 'Day 2 Sync', startAt: '2026-12-15T15:00:00Z', endAt: '2026-12-15T19:00:00Z' },
+  ];
+  const weekModel = mod.buildChronoGridModel({
+    events: multiDayEvents,
+    slots: [
+      { id: 's-d1-blocked', startAt: '2026-12-14T16:00:00Z', endAt: '2026-12-14T16:30:00Z' },
+      { id: 's-d1-open', startAt: '2026-12-14T20:00:00Z', endAt: '2026-12-14T20:30:00Z' },
+      { id: 's-d2-open', startAt: '2026-12-15T20:00:00Z', endAt: '2026-12-15T20:30:00Z' },
+    ],
+    focusCharters: [{ id: 'fc-focus', label: 'Morning Focus', startHourUtc: 14, endHourUtc: 15, protected: true }],
+    viewMode: 'week',
+  });
+  assert.equal(weekModel.load.pct, 50);
+  assert.equal(weekModel.load.overCap, false);
+  assert.equal(weekModel.load.warningLevel, 'safe');
+  assert.equal(weekModel.days.length, 2);
+  assert.equal(weekModel.days[0].load.pct, 50);
+  assert.equal(weekModel.days[1].load.pct, 50);
+
+  const { container } = createMockDocument();
+  const proposed: Array<{ id?: string }> = [];
+  const protectedIds: string[] = [];
+  mod.mountChronoGrid(
+    container,
+    {
+      events: multiDayEvents,
+      slots: [
+        { id: 's-d1-blocked', startAt: '2026-12-14T16:00:00Z', endAt: '2026-12-14T16:30:00Z' },
+        { id: 's-d1-open', startAt: '2026-12-14T20:00:00Z', endAt: '2026-12-14T20:30:00Z' },
+        { id: 's-d2-open', startAt: '2026-12-15T20:00:00Z', endAt: '2026-12-15T20:30:00Z' },
+      ],
+      focusCharters: [{ id: 'fc-focus', label: 'Morning Focus', startHourUtc: 14, endHourUtc: 15, protected: true }],
+      viewMode: 'week',
+    },
+    {
+      onProposeSlot: (slot: { id?: string }) => proposed.push(slot),
+      onProtectFocus: (id: string) => protectedIds.push(id),
+    },
+  );
+
+  // Blocked slot button must be disabled and never fire onProposeSlot.
+  const blockedBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Slot Blocked')[0];
+  assert.ok(blockedBtn);
+  assert.equal(blockedBtn.disabled, true);
+  assert.equal((blockedBtn.listeners['click'] ?? []).length, 0);
+  blockedBtn.click();
+  assert.equal(proposed.length, 0);
+
+  // Safe slot button carries contextual aria-label.
+  const safeBtns = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Propose Safe Slot');
+  assert.equal(safeBtns.length, 2);
+  assert.match(safeBtns[0]?.getAttribute('aria-label') ?? '', /Propose Safe Slot/);
+
+  // Focus protect button toggles local state immediately in place.
+  const protectBtnBefore = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Protected')[0];
+  assert.ok(protectBtnBefore);
+  protectBtnBefore.click();
+  assert.deepEqual(protectedIds, ['fc-focus']);
+  const protectBtnAfter = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Protect Focus')[0];
+  assert.ok(protectBtnAfter);
+
+  // Switching to Day View renders only the active day's slots (2026-12-14, excluding 2026-12-15).
+  const dayViewBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Day View')[0];
+  assert.ok(dayViewBtn);
+  dayViewBtn.click();
+  const dayViewText = collectText(container);
+  assert.match(dayViewText, /2026-12-14/);
+  assert.doesNotMatch(dayViewText, /2026-12-15/);
+});
+
+test('contacts-hub.js keeps same input reference across keystrokes and ignores empty addr in counts', async () => {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_DIR, 'contacts-hub.js')).href);
+  const { container } = createMockDocument();
+  mod.mountContactsHub(
+    container,
+    {
+      contacts: [
+        { addr: '', displayName: 'Missing Email', vipTier: 2, replyCount: 5 },
+        { addr: 'vip@example.com', displayName: 'VIP One', vipTier: 2, replyCount: 10 },
+        { addr: 'peer@example.org', displayName: 'Peer Two', vipTier: 0, replyCount: 3 },
+      ],
+    },
+    { onToggleVip: () => {}, onFilterSender: () => {} },
+  );
+
+  // Header count must ignore the empty-addr entry (1 VIP / 2 Total).
+  assert.match(collectText(container), /1 VIP \/ 2 Total/);
+
+  const initialInput = findElements(container, (el) => el.tagName === 'INPUT' && el.type === 'search')[0];
+  assert.ok(initialInput);
+  initialInput.triggerInput('vip');
+  const afterKeystroke1 = findElements(container, (el) => el.tagName === 'INPUT' && el.type === 'search')[0];
+  assert.strictEqual(afterKeystroke1, initialInput);
+
+  initialInput.triggerInput('peer');
+  const afterKeystroke2 = findElements(container, (el) => el.tagName === 'INPUT' && el.type === 'search')[0];
+  assert.strictEqual(afterKeystroke2, initialInput);
+  assert.match(collectText(container), /Peer Two/);
+  assert.doesNotMatch(collectText(container), /VIP One/);
+
+  const filterBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Filter Threads')[0];
+  assert.match(filterBtn?.getAttribute('aria-label') ?? '', /Peer Two/);
+});
+
+test('style-quest.js ignores unknown culledAddrs in computeCullProgress and keeps initInput mounted', async () => {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_DIR, 'style-quest.js')).href);
+
+  const noiseSenders = [
+    { addr: 'news@promo.example.net', count: 18, subject: 'Weekly Digest' },
+    { addr: 'alerts@saas.example.org', count: 9, subject: 'Product Updates' },
+  ];
+  const unknownProgress = mod.computeCullProgress(60, noiseSenders, ['unknown@outside.example.org']);
+  assert.equal(unknownProgress.purityPct, 60);
+  assert.equal(unknownProgress.culledCount, 0);
+  assert.equal(unknownProgress.earnedClarityXp, 0);
+
+  const { container } = createMockDocument();
+  mod.mountStyleQuest(
+    container,
+    {
+      persona: { brevity: 3, warmth: 3, directness: 3, initiatives: ['Inbox Zero'] },
+      deckPurityPct: 60,
+      noiseSenders,
+    },
+    { onSavePersona: () => {}, onCullSender: () => {} },
+  );
+
+  const initInputBefore = findElements(container, (el) => el.tagName === 'INPUT' && el.type === 'text')[0];
+  const addInitBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Add Initiative')[0];
+  assert.ok(initInputBefore && addInitBtn);
+  initInputBefore.value = 'Q4 Launch';
+  addInitBtn.click();
+
+  const initInputAfter = findElements(container, (el) => el.tagName === 'INPUT' && el.type === 'text')[0];
+  assert.strictEqual(initInputAfter, initInputBefore);
+  assert.equal(initInputAfter?.value, '');
+
+  const rmBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Remove')[0];
+  assert.match(rmBtn?.getAttribute('aria-label') ?? '', /Remove initiative Inbox Zero/);
 });

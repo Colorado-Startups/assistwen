@@ -81,6 +81,7 @@ export interface ChronoLoadSummary {
 
 export interface ChronoDayColumn {
   readonly dayKey: string;
+  readonly load: ChronoLoadSummary;
   readonly events: readonly NormalizedChronoEvent[];
   readonly focusCharters: readonly FocusCharterItem[];
   readonly slots: readonly AnnotatedChronoSlot[];
@@ -164,20 +165,38 @@ export function calculateBufferMinutes(
   return total;
 }
 
-/** Computes merged busy-time percentage and yellow/red 70% cap status. */
+function summarizeLoad(busyMinutes: number, safeWork: number): ChronoLoadSummary {
+  const pct = Math.min(100, Math.round((busyMinutes / safeWork) * 100));
+  const warningLevel: ChronoLoadSummary['warningLevel'] =
+    pct >= CAP_CRITICAL_PCT ? 'red' : pct >= CAP_WARNING_PCT ? 'yellow' : 'safe';
+  return {
+    busyMinutes,
+    workMinutes: safeWork,
+    pct,
+    overCap: pct >= CAP_WARNING_PCT,
+    warningLevel,
+  };
+}
+
+/** Computes merged busy-time percentage and yellow/red 70% cap status (optionally clipped to one UTC day). */
 export function computeChronoLoad(
   events: readonly ChronoGridEvent[],
   workMinutes = DEFAULT_WORK_MINUTES,
   ownerDomain = '',
+  dayKey?: string,
 ): ChronoLoadSummary {
   const safeWork = Math.max(60, Math.round(workMinutes));
+  const clipStart = dayKey ? Date.parse(`${dayKey}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
+  const clipEnd = dayKey && Number.isFinite(clipStart) ? clipStart + 86_400_000 : Number.POSITIVE_INFINITY;
   const intervals: Array<[number, number]> = [];
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (!ev) continue;
     const norm = normalizeEvent(ev, i, ownerDomain);
     if (!norm || norm.busyStatus === 'free') continue;
-    intervals.push([norm.startMs, norm.endMs]);
+    const s = Math.max(clipStart, norm.startMs);
+    const e = Math.min(clipEnd, norm.endMs);
+    if (e > s) intervals.push([s, e]);
   }
   intervals.sort((a, b) => a[0] - b[0]);
 
@@ -195,16 +214,7 @@ export function computeChronoLoad(
   for (const [s, e] of merged) {
     busyMinutes += Math.round((e - s) / 60_000);
   }
-  const pct = Math.min(100, Math.round((busyMinutes / safeWork) * 100));
-  const warningLevel: ChronoLoadSummary['warningLevel'] =
-    pct >= CAP_CRITICAL_PCT ? 'red' : pct >= CAP_WARNING_PCT ? 'yellow' : 'safe';
-  return {
-    busyMinutes,
-    workMinutes: safeWork,
-    pct,
-    overCap: pct >= CAP_WARNING_PCT,
-    warningLevel,
-  };
+  return summarizeLoad(busyMinutes, safeWork);
 }
 
 function formatTimeRange(startIso: string, endIso: string): string {
@@ -239,6 +249,7 @@ function slotHitsFocus(slotStartMs: number, slotEndMs: number, charters: readonl
 export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
   const ownerDomain = data.ownerDomain ?? '';
   const viewMode = data.viewMode ?? 'week';
+  const perDayWorkMinutes = Math.max(60, Math.round(data.workMinutes ?? DEFAULT_WORK_MINUTES));
   const normalizedEvents: NormalizedChronoEvent[] = [];
   for (let i = 0; i < data.events.length; i += 1) {
     const ev = data.events[i];
@@ -248,7 +259,6 @@ export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
   }
   normalizedEvents.sort((a, b) => a.startMs - b.startMs);
 
-  const load = computeChronoLoad(data.events, data.workMinutes ?? DEFAULT_WORK_MINUTES, ownerDomain);
   const totalBufferMinutes = calculateBufferMinutes(data.events, DEFAULT_BUFFER_MINUTES, ownerDomain);
 
   const safeSlots: AnnotatedChronoSlot[] = [];
@@ -292,10 +302,20 @@ export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
 
   const days: ChronoDayColumn[] = visibleDays.map((dayKey) => ({
     dayKey,
+    load: computeChronoLoad(data.events, perDayWorkMinutes, ownerDomain, dayKey),
     events: normalizedEvents.filter((ev) => ev.dayKey === dayKey),
     focusCharters: data.focusCharters.filter((fc) => !fc.dayIso || fc.dayIso === dayKey),
     slots: safeSlots.filter((s) => s.dayKey === dayKey),
   }));
+
+  const firstDay = days[0];
+  const load: ChronoLoadSummary =
+    viewMode === 'day' && firstDay
+      ? firstDay.load
+      : summarizeLoad(
+          days.reduce((sum, d) => sum + d.load.busyMinutes, 0),
+          Math.max(1, days.length) * perDayWorkMinutes,
+        );
 
   return { viewMode, load, totalBufferMinutes, days, safeSlots };
 }
@@ -321,9 +341,17 @@ export function mountChronoGrid(
   if (!container) return;
   const doc = container.ownerDocument ?? document;
   let activeView: 'day' | 'week' = data.viewMode ?? 'week';
+  const protectedOverrides = new Map<string, boolean>();
+
+  const effectiveCharters = (): FocusCharterItem[] =>
+    data.focusCharters.map((ch) => {
+      const override = protectedOverrides.get(ch.id);
+      return override === undefined ? ch : { ...ch, protected: override };
+    });
 
   const renderGrid = () => {
-    const model = buildChronoGridModel({ ...data, viewMode: activeView });
+    const charters = effectiveCharters();
+    const model = buildChronoGridModel({ ...data, focusCharters: charters, viewMode: activeView });
     const root = makeEl(doc, 'section', 'arena-chrono-grid');
 
     const header = makeEl(doc, 'div', 'pane-head');
@@ -350,12 +378,13 @@ export function mountChronoGrid(
 
     const loadBox = makeEl(doc, 'div', 'panel-box');
     const loadHead = makeEl(doc, 'div', 'pane-head');
+    const scopePrefix = activeView === 'day' ? 'Day Load' : `Week Load (${model.days.length}d)`;
     const statusLabel =
       model.load.warningLevel === 'red'
-        ? `Meeting Load ${model.load.pct}% (Red Alert >= 70% Cap)`
+        ? `${scopePrefix} ${model.load.pct}% (Red Alert >= 70% Cap)`
         : model.load.warningLevel === 'yellow'
-          ? `Meeting Load ${model.load.pct}% (Yellow Warning >= 70% Cap)`
-          : `Meeting Load ${model.load.pct}% (Within 70% Cap)`;
+          ? `${scopePrefix} ${model.load.pct}% (Yellow Warning >= 70% Cap)`
+          : `${scopePrefix} ${model.load.pct}% (Within 70% Cap)`;
     const loadPill = makeEl(doc, 'span', model.load.overCap ? 'pill warn' : 'pill shield', statusLabel);
     const bufferPill = makeEl(doc, 'span', 'pill', `15m External Buffers: ${model.totalBufferMinutes}m`);
     loadHead.append(loadPill, bufferPill);
@@ -368,11 +397,11 @@ export function mountChronoGrid(
     loadBox.append(loadHead, track);
     root.append(loadBox);
 
-    if (data.focusCharters.length > 0) {
+    if (charters.length > 0) {
       const charterBox = makeEl(doc, 'div', 'panel-box');
       charterBox.append(makeEl(doc, 'strong', '', 'Protected Focus Charters'));
       const charterList = makeEl(doc, 'div', 'chip-row');
-      for (const charter of data.focusCharters) {
+      for (const charter of charters) {
         const isProtected = charter.protected !== false;
         const item = makeEl(
           doc,
@@ -388,7 +417,16 @@ export function mountChronoGrid(
             isProtected ? 'Protected' : 'Protect Focus',
           );
           protectBtn.type = 'button';
-          protectBtn.addEventListener('click', () => callbacks.onProtectFocus?.(charter.id));
+          protectBtn.setAttribute('aria-pressed', String(isProtected));
+          protectBtn.setAttribute(
+            'aria-label',
+            `${isProtected ? 'Unprotect' : 'Protect Focus'} ${charter.label}`,
+          );
+          protectBtn.addEventListener('click', () => {
+            protectedOverrides.set(charter.id, !isProtected);
+            callbacks.onProtectFocus?.(charter.id);
+            renderGrid();
+          });
           item.append(doc.createTextNode(' '), protectBtn);
         }
         charterList.append(item);
@@ -400,7 +438,12 @@ export function mountChronoGrid(
     const columnsWrap = makeEl(doc, 'div', 'chrono-columns');
     for (const day of model.days) {
       const col = makeEl(doc, 'div', 'panel-box');
-      col.append(makeEl(doc, 'h3', '', day.dayKey));
+      const dayHead = makeEl(doc, 'div', 'pane-head');
+      dayHead.append(makeEl(doc, 'h3', '', day.dayKey));
+      dayHead.append(
+        makeEl(doc, 'span', day.load.overCap ? 'pill warn' : 'pill shield', `${day.load.pct}% load`),
+      );
+      col.append(dayHead);
 
       for (const fc of day.focusCharters) {
         if (fc.protected === false) continue;
@@ -431,13 +474,14 @@ export function mountChronoGrid(
     }
     root.append(columnsWrap);
 
+    const visibleSlots = model.days.flatMap((day) => day.slots);
     const slotBox = makeEl(doc, 'div', 'panel-box');
     slotBox.append(makeEl(doc, 'strong', '', 'Safe Slot Proposals'));
-    if (model.safeSlots.length === 0) {
+    if (visibleSlots.length === 0) {
       slotBox.append(makeEl(doc, 'p', 'sub', 'No open slots available in window.'));
     } else {
       const slotList = makeEl(doc, 'div', 'hand-list');
-      for (const item of model.safeSlots) {
+      for (const item of visibleSlots) {
         const row = makeEl(doc, 'div', 'hand-card');
         const status = item.safe
           ? 'Safe (conflict-free)'
@@ -448,9 +492,20 @@ export function mountChronoGrid(
               : 'Overlaps busy meeting';
         row.append(makeEl(doc, 'strong', '', item.label));
         row.append(makeEl(doc, 'div', 'sub', `${item.dayKey} | ${status}`));
-        const btn = makeEl(doc, 'button', item.safe ? 'btn-primary' : 'btn-warn', 'Propose Safe Slot');
+        const btn = makeEl(
+          doc,
+          'button',
+          item.safe ? 'btn-primary' : 'btn-warn',
+          item.safe ? 'Propose Safe Slot' : 'Slot Blocked',
+        );
         btn.type = 'button';
-        btn.addEventListener('click', () => callbacks.onProposeSlot(item.slot));
+        if (item.safe) {
+          btn.setAttribute('aria-label', `Propose Safe Slot ${item.label} on ${item.dayKey}`);
+          btn.addEventListener('click', () => callbacks.onProposeSlot(item.slot));
+        } else {
+          btn.disabled = true;
+          btn.setAttribute('aria-label', `Slot Blocked ${item.label} on ${item.dayKey}: ${status}`);
+        }
         row.append(btn);
         slotList.append(row);
       }
