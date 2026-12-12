@@ -8,11 +8,33 @@ import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest 
 import { suggestThreeSlots, buildEventProposalFromThread } from '../../src/calendar/chrono.ts';
 import { rankForClarity, rankProgressFraction } from '../../src/game/assistwen-model.ts';
 
+export interface McpToolAnnotations {
+  readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly openWorldHint: boolean;
+}
+
 export interface McpToolSpec {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
+  readonly annotations: McpToolAnnotations;
 }
+
+const READ_ONLY_ANNOTATIONS: McpToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
+const PROPOSE_ANNOTATIONS: McpToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
 
 type ToolHandler = (sql: Sql, args: Record<string, unknown>) => Promise<unknown> | unknown;
 
@@ -45,17 +67,16 @@ function toUtcIso(raw: string): string {
   return d.toISOString();
 }
 
-registerTool('search_messages', {
-  description: 'Full-text FTS5 search over indexed plain-text headers and message bodies.',
-  inputSchema: {
-    type: 'object',
-    properties: { query: { type: 'string' }, limit: { type: 'number' } },
-    required: ['query'],
-  },
-}, (sql, args) => {
-  const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
-  if (!query) throw new Error('query is required');
-  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+function searchMessagesRows(sql: Sql, query: string, limit: number): Array<{
+  readonly message_id: string;
+  readonly account_id: string;
+  readonly from_addr: string;
+  readonly subject: string;
+  readonly date: string;
+  readonly folder: string;
+  readonly sender_class: string | null;
+  readonly snip: string;
+}> {
   return sql.all(
     `SELECT m.message_id, m.account_id, m.from_addr, m.subject, m.date, m.folder,
             m.sender_class, snippet(messages_fts, 1, '[', ']', '...', 20) AS snip
@@ -65,6 +86,92 @@ registerTool('search_messages', {
     query,
     limit,
   );
+}
+
+registerTool('search_messages', {
+  description: 'Full-text FTS5 search over indexed plain-text headers and message bodies.',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string' }, limit: { type: 'number' } },
+    required: ['query'],
+  },
+  annotations: READ_ONLY_ANNOTATIONS,
+}, (sql, args) => {
+  const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+  if (!query) throw new Error('query is required');
+  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+  return searchMessagesRows(sql, query, limit);
+});
+
+registerTool('search', {
+  description: 'OpenAI-compatible read-only FTS5 search returning { results: [{ id, title, url, text }] }.',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string' }, limit: { type: 'number' } },
+    required: ['query'],
+  },
+  annotations: READ_ONLY_ANNOTATIONS,
+}, (sql, args) => {
+  const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+  if (!query) throw new Error('query is required');
+  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+  return {
+    results: searchMessagesRows(sql, query, limit).map((r) => ({
+      id: r.message_id,
+      title: r.subject || '(No Subject)',
+      url: `assistwen://message/${encodeURIComponent(r.message_id)}`,
+      text: r.snip,
+      fromAddr: r.from_addr,
+      date: r.date,
+      folder: r.folder,
+    })),
+  };
+});
+
+registerTool('fetch', {
+  description: 'OpenAI-compatible read-only fetch returning plain-text message content for a message id or assistwen:// URI.',
+  inputSchema: {
+    type: 'object',
+    properties: { id: { type: 'string' } },
+    required: ['id'],
+  },
+  annotations: READ_ONLY_ANNOTATIONS,
+}, (sql, args) => {
+  const rawId = typeof args['id'] === 'string' ? args['id'].trim() : '';
+  if (!rawId) throw new Error('id is required');
+  const messageId = rawId.startsWith('assistwen://message/')
+    ? decodeURIComponent(rawId.slice('assistwen://message/'.length))
+    : rawId;
+  const row = sql.all<{
+    message_id: string;
+    account_id: string;
+    thread_key: string;
+    from_addr: string;
+    subject: string;
+    date: string;
+    folder: string;
+    is_from_owner: number;
+    body_text: string | null;
+  }>(
+    `SELECT message_id, account_id, thread_key, from_addr, subject, date, folder, is_from_owner, body_text
+     FROM messages WHERE message_id = ? LIMIT 1`,
+    messageId,
+  )[0];
+  if (!row) throw new Error('Message not found');
+  return {
+    id: row.message_id,
+    title: row.subject || '(No Subject)',
+    text: row.body_text ?? '',
+    url: `assistwen://message/${encodeURIComponent(row.message_id)}`,
+    metadata: {
+      accountId: row.account_id,
+      threadKey: row.thread_key,
+      fromAddr: row.from_addr,
+      date: row.date,
+      folder: row.folder,
+      isFromOwner: Boolean(row.is_from_owner),
+    },
+  };
 });
 
 registerTool('sender_history', {
@@ -74,6 +181,7 @@ registerTool('sender_history', {
     properties: { address: { type: 'string' }, limit: { type: 'number' } },
     required: ['address'],
   },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql, args) => {
   const addr = typeof args['address'] === 'string' ? args['address'].trim() : '';
   if (!addr) throw new Error('address is required');
@@ -95,6 +203,7 @@ registerTool('get_thread', {
     properties: { threadKey: { type: 'string' } },
     required: ['threadKey'],
   },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql, args) => {
   const key = typeof args['threadKey'] === 'string' ? threadKeyFor(args['threadKey']) : '';
   if (!key) throw new Error('threadKey is required');
@@ -108,6 +217,7 @@ registerTool('get_thread', {
 registerTool('list_hand', {
   description: 'List up to 5 highest-priority inbox items awaiting triage or reply.',
   inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql, args) => {
   const limit = typeof args['limit'] === 'number' ? Math.min(25, Math.max(1, Math.trunc(args['limit']))) : 5;
   return sql.all(
@@ -132,6 +242,7 @@ registerTool('propose_reply', {
     },
     required: ['toAddr', 'subject', 'bodyText'],
   },
+  annotations: PROPOSE_ANNOTATIONS,
 }, async (sql, args) => {
   const toAddr = (typeof args['toAddr'] === 'string' ? args['toAddr'] : '').replace(/[\r\n]/g, ' ').trim();
   const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
@@ -167,6 +278,7 @@ registerTool('propose_calendar_slots', {
     },
     required: ['subject', 'fromAddr', 'ownerAddr', 'windowStart', 'windowEnd'],
   },
+  annotations: PROPOSE_ANNOTATIONS,
 }, async (sql, args) => {
   const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
   const fromAddr = (typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '').replace(/[\r\n]/g, ' ').trim();
@@ -219,6 +331,7 @@ registerTool('suggest_scrolls', {
     },
     required: ['subject'],
   },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql, args) => {
   const subject = typeof args['subject'] === 'string' ? args['subject'] : '';
   const bodyText = typeof args['bodyText'] === 'string' ? args['bodyText'] : '';
@@ -258,6 +371,7 @@ registerTool('suggest_scrolls', {
 registerTool('spire_status', {
   description: 'Return Mirror Spire Clarity XP, Light Rank, endowed progress, and Accuracy Shield count.',
   inputSchema: { type: 'object', properties: {} },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql) => {
   const row = sql.all<{
     clarity_xp: number;
@@ -279,17 +393,24 @@ registerTool('spire_status', {
 registerTool('list_approvals', {
   description: 'List pending Wax Seal items awaiting explicit owner confirmation in Assistwen App.',
   inputSchema: { type: 'object', properties: {} },
+  annotations: READ_ONLY_ANNOTATIONS,
 }, (sql) =>
   sql.all(
     "SELECT id, kind, title, digest_sha256, state, created_at FROM approval_queue WHERE state IN ('pending', 'sealed') ORDER BY created_at DESC LIMIT 25",
   ),
 );
 
+const DEFAULT_ALLOWED_SCOPES: ReadonlySet<string> = new Set(['assistwen:read', 'assistwen:propose']);
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, unknown> | null> {
+async function dispatchSingle(
+  sql: Sql,
+  rpc: unknown,
+  scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+): Promise<Record<string, unknown> | null> {
   const id = isPlainObject(rpc) ? (rpc['id'] ?? null) : null;
   if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
     return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
@@ -325,6 +446,20 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
     if (!entry) {
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
     }
+    if (entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:read')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:read required' },
+      };
+    }
+    if (!entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:propose')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:propose required' },
+      };
+    }
     try {
       const result = await entry.handler(sql, rawArgs);
       return {
@@ -357,7 +492,11 @@ function jsonResp(data: unknown, status = 200): Response {
 }
 
 /** Handles Streamable HTTP POST /mcp with MCP 2025-03-26 single and batch dispatch. */
-export async function handleMcpRequest(sql: Sql, request: Request): Promise<Response> {
+export async function handleMcpRequest(
+  sql: Sql,
+  request: Request,
+  scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
   }
@@ -374,11 +513,11 @@ export async function handleMcpRequest(sql: Sql, request: Request): Promise<Resp
     if (body.length === 0) {
       return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
     }
-    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item)));
+    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item, scopes)));
     const out = items.filter((r): r is Record<string, unknown> => r !== null);
     return out.length > 0 ? jsonResp(out, 200) : new Response(null, { status: 202 });
   }
-  const single = await dispatchSingle(sql, body);
+  const single = await dispatchSingle(sql, body, scopes);
   if (single === null) return new Response(null, { status: 202 });
   return jsonResp(single, 200);
 }

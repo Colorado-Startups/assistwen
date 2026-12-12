@@ -9,6 +9,7 @@
     "readOnlyPlusPropose": true
   },
   "skills": [
+    "SKILL.md",
     "skills/assistwen-triage/SKILL.md",
     "skills/assistwen-calendar/SKILL.md"
   ]

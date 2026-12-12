@@ -21,6 +21,26 @@ import {
 
 const MAX_DCR_CLIENTS = 32;
 const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
+const ALLOWED_OAUTH_SCOPES = new Set(['assistwen:read', 'assistwen:propose']);
+const DEFAULT_OAUTH_SCOPE = 'assistwen:read assistwen:propose';
+
+function parseValidatedScope(rawScope: string | undefined): string | null {
+  if (rawScope === undefined || rawScope.trim() === '') return DEFAULT_OAUTH_SCOPE;
+  const parts = rawScope.trim().split(/\s+/);
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!ALLOWED_OAUTH_SCOPES.has(part)) return null;
+    seen.add(part);
+  }
+  return Array.from(seen).join(' ');
+}
+
+function parseScopeSet(header: string | null): Set<string> {
+  if (header === null || header.trim() === '') {
+    return new Set(ALLOWED_OAUTH_SCOPES);
+  }
+  return new Set(header.trim().split(/\s+/).filter(Boolean));
+}
 
 export interface DurableContextLike {
   readonly storage: DurableStorage;
@@ -46,6 +66,66 @@ function normalizeUtcIso(raw: string): string {
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) throw new Error('Invalid timestamp');
   return d.toISOString();
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderAuthorizeHtml(params: {
+  readonly clientName: string;
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly codeChallenge: string;
+  readonly codeChallengeMethod: string;
+  readonly state: string;
+  readonly scope: string;
+}): Response {
+  const redirectOrigin = new URL(params.redirectUri).origin;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Authorize Assistwen MCP Client</title>
+</head>
+<body>
+  <main>
+    <h1>Authorize Assistwen MCP Access</h1>
+    <p>Client: <strong>${escapeHtml(params.clientName)}</strong></p>
+    <p>Redirect URI: <code>${escapeHtml(params.redirectUri)}</code></p>
+    <p>Requested Scope: <code>${escapeHtml(params.scope)}</code></p>
+    <form method="POST" action="/authorize">
+      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}">
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}">
+      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}">
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}">
+      <input type="hidden" name="state" value="${escapeHtml(params.state)}">
+      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}">
+      <label for="owner_token">Owner Token</label>
+      <input id="owner_token" type="password" name="owner_token" required autocomplete="off">
+      <button type="submit">Authorize</button>
+    </form>
+  </main>
+</body>
+</html>
+`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': `default-src 'none'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'no-store',
+    },
+  });
 }
 
 export class AssistwenSpire {
@@ -129,16 +209,16 @@ export class AssistwenSpire {
     return token;
   }
 
-  verifyAccessToken(token: string): boolean {
+  verifyAccessToken(token: string): { readonly valid: true; readonly scope: string } | { readonly valid: false } {
     const key = `oauth_token:${token}`;
     const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
-    if (!row) return false;
-    const parsed = JSON.parse(row.value) as { expiresAtMs?: number };
+    if (!row) return { valid: false };
+    const parsed = JSON.parse(row.value) as { scope?: string; expiresAtMs?: number };
     if (!parsed.expiresAtMs || Date.now() > parsed.expiresAtMs) {
       this.sql.run('DELETE FROM meta WHERE key = ?', key);
-      return false;
+      return { valid: false };
     }
-    return true;
+    return { valid: true, scope: parsed.scope?.trim() || 'assistwen:read' };
   }
 
   private applySyncBatch(payload: Record<string, unknown>): {
@@ -271,7 +351,8 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/mcp') {
-      return handleMcpRequest(this.sql, request);
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      return handleMcpRequest(this.sql, request, scopes);
     }
 
     if (u.pathname === '/register' && request.method === 'POST') {
@@ -289,17 +370,97 @@ export class AssistwenSpire {
       }
     }
 
+    if (u.pathname === '/oauth/authorize' && request.method === 'GET') {
+      const clientId = u.searchParams.get('client_id') ?? '';
+      const redirectUri = u.searchParams.get('redirect_uri') ?? '';
+      const codeChallenge = u.searchParams.get('code_challenge') ?? '';
+      const codeChallengeMethod = u.searchParams.get('code_challenge_method') ?? 'S256';
+      const responseType = u.searchParams.get('response_type');
+      const state = u.searchParams.get('state') ?? '';
+      const rawScope = u.searchParams.get('scope') ?? undefined;
+
+      const registered = clientId ? this.getDcrClient(clientId) : null;
+      if (
+        !registered ||
+        !redirectUri ||
+        !registered.redirectUris.includes(redirectUri) ||
+        !codeChallenge ||
+        codeChallengeMethod !== 'S256' ||
+        (responseType !== null && responseType !== 'code')
+      ) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+
+      const scope = parseValidatedScope(rawScope);
+      if (!scope) {
+        return json({ error: 'invalid_scope' }, 400);
+      }
+
+      return renderAuthorizeHtml({
+        clientName: registered.clientName,
+        clientId: registered.clientId,
+        redirectUri,
+        codeChallenge,
+        codeChallengeMethod,
+        state,
+        scope,
+      });
+    }
+
     if (u.pathname === '/oauth/authorize' && request.method === 'POST') {
-      let body: { clientId?: string; redirectUri?: string; codeChallenge?: string; state?: string; scope?: string };
+      const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+      const raw = await request.text();
+      let clientId: string | undefined;
+      let redirectUri: string | undefined;
+      let codeChallenge: string | undefined;
+      let codeChallengeMethod: string | undefined;
+      let state: string | undefined;
+      let scope: string | undefined;
+      let isJsonBody = false;
+
       try {
-        body = (await request.json()) as typeof body;
+        if (
+          ct.includes('application/json') ||
+          (!ct.includes('application/x-www-form-urlencoded') && raw.trimStart().startsWith('{'))
+        ) {
+          isJsonBody = true;
+          const obj = JSON.parse(raw) as Record<string, unknown>;
+          const str = (k1: string, k2?: string): string | undefined => {
+            const v = obj[k1] ?? (k2 ? obj[k2] : undefined);
+            return typeof v === 'string' ? v : undefined;
+          };
+          clientId = str('client_id', 'clientId');
+          redirectUri = str('redirect_uri', 'redirectUri');
+          codeChallenge = str('code_challenge', 'codeChallenge');
+          codeChallengeMethod = str('code_challenge_method', 'codeChallengeMethod');
+          state = str('state');
+          scope = str('scope');
+        } else {
+          const params = new URLSearchParams(raw);
+          clientId = params.get('client_id') ?? params.get('clientId') ?? undefined;
+          redirectUri = params.get('redirect_uri') ?? params.get('redirectUri') ?? undefined;
+          codeChallenge = params.get('code_challenge') ?? params.get('codeChallenge') ?? undefined;
+          codeChallengeMethod = params.get('code_challenge_method') ?? params.get('codeChallengeMethod') ?? undefined;
+          state = params.get('state') ?? undefined;
+          scope = params.get('scope') ?? undefined;
+        }
       } catch {
         return json({ error: 'invalid_request' }, 400);
       }
-      const { clientId, redirectUri, codeChallenge, state, scope } = body;
+
       const registered = clientId ? this.getDcrClient(clientId) : null;
-      if (!registered || !redirectUri || !registered.redirectUris.includes(redirectUri) || !codeChallenge) {
+      if (
+        !registered ||
+        !redirectUri ||
+        !registered.redirectUris.includes(redirectUri) ||
+        !codeChallenge ||
+        (codeChallengeMethod && codeChallengeMethod !== 'S256')
+      ) {
         return json({ error: 'invalid_request' }, 400);
+      }
+      const validatedScope = parseValidatedScope(scope);
+      if (!validatedScope) {
+        return json({ error: 'invalid_scope' }, 400);
       }
       const rand = new Uint8Array(18);
       crypto.getRandomValues(rand);
@@ -309,13 +470,25 @@ export class AssistwenSpire {
         clientId: registered.clientId,
         redirectUri,
         codeChallenge,
-        scope: scope ?? 'assistwen:read assistwen:propose',
+        scope: validatedScope,
         expiresAtMs: Date.now() + 300_000,
       });
       const redirect = new URL(redirectUri);
       redirect.searchParams.set('code', code);
       if (state) redirect.searchParams.set('state', state);
-      return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
+
+      const accept = (request.headers.get('accept') ?? '').toLowerCase();
+      if (isJsonBody && accept.includes('application/json')) {
+        return json({ ok: true, code, redirectUrl: redirect.toString() }, 200);
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: redirect.toString(),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      });
     }
 
     if (u.pathname === '/oauth/token' && request.method === 'POST') {
@@ -369,7 +542,9 @@ export class AssistwenSpire {
 
     if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
       const { token } = (await request.json()) as { token?: string };
-      return json({ valid: typeof token === 'string' && this.verifyAccessToken(token) });
+      if (typeof token !== 'string') return json({ valid: false });
+      const result = this.verifyAccessToken(token);
+      return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
     }
 
     if (u.pathname === '/link/sync' && request.method === 'POST') {
@@ -406,6 +581,13 @@ export class AssistwenSpire {
       const typedState = body.state as 'sealed' | 'recalled' | 'released' | 'cancelled';
       const ok = decideApproval(this.sql, body.id, body.digestSha256, typedState);
       return json({ ok, id: body.id, state: typedState }, ok ? 200 : 409);
+    }
+
+    if (u.pathname.startsWith('/api/') && request.method === 'GET') {
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      if (!scopes.has('assistwen:read')) {
+        return json({ error: 'insufficient_scope' }, 403);
+      }
     }
 
     if (u.pathname === '/api/spire' && request.method === 'GET') {
@@ -453,6 +635,10 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/api/triage' && request.method === 'POST') {
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      if (!scopes.has('assistwen:propose')) {
+        return json({ error: 'insufficient_scope' }, 403);
+      }
       let body: unknown;
       try {
         body = await request.json();
