@@ -1010,15 +1010,62 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   )[0]!;
   assert.equal(edgeTruncated.len, 16_384);
 
-  // GET /api/contacts
+  // GET /api/contacts & POST /api/contacts
   const contactsRes = await worker.fetch(
     new Request('https://spire.example.com/api/contacts', { headers: { authorization: `Bearer ${readToken}` } }),
     env,
   );
   assert.equal(contactsRes.status, 200);
-  const contactsJson = (await contactsRes.json()) as { contacts: Array<{ email: string; vipTier: number }> };
+  const contactsJson = (await contactsRes.json()) as { contacts: Array<{ email: string; vipTier: number; name: string | null }> };
   assert.equal(contactsJson.contacts[0]?.email, 'vip@partner.example.org');
   assert.equal(contactsJson.contacts[0]?.vipTier, 2);
+
+  assert.equal(
+    (
+      await worker.fetch(
+        new Request('https://spire.example.com/api/contacts', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${readToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ addr: 'vip@partner.example.org', vipTier: 0 }),
+        }),
+        env,
+      )
+    ).status,
+    403,
+  );
+
+  const contactPostBad = await worker.fetch(
+    new Request('https://spire.example.com/api/contacts', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ addr: 'not-an-email', vipTier: 1 }),
+    }),
+    env,
+  );
+  assert.equal(contactPostBad.status, 400);
+
+  const contactPostOk = await worker.fetch(
+    new Request('https://spire.example.com/api/contacts', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ addr: 'vip@partner.example.org', vipTier: 3 }),
+    }),
+    env,
+  );
+  assert.equal(contactPostOk.status, 200);
+  const contactPostJson = (await contactPostOk.json()) as { ok: boolean; email: string; vipTier: number };
+  assert.equal(contactPostJson.ok, true);
+  assert.equal(contactPostJson.email, 'vip@partner.example.org');
+  assert.equal(contactPostJson.vipTier, 3);
+
+  const contactsAfter = (await (
+    await worker.fetch(
+      new Request('https://spire.example.com/api/contacts', { headers: { authorization: `Bearer ${readToken}` } }),
+      env,
+    )
+  ).json()) as { contacts: Array<{ email: string; vipTier: number; name: string | null }> };
+  assert.equal(contactsAfter.contacts[0]?.vipTier, 3);
+  assert.equal(contactsAfter.contacts[0]?.name, contactsJson.contacts[0]?.name);
 
   // GET /api/persona & POST /api/persona
   const personaGet = await worker.fetch(

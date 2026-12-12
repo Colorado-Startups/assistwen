@@ -44,6 +44,14 @@
     <button type="button" class="arena-tab" role="tab" data-tab="scrolls" aria-selected="false">Drive + iWork Scrolls</button>
   </nav>
 
+  <div class="workspace-bars" id="workspaceBars">
+    <div class="recall-bar hidden" id="recallBar" role="status" aria-live="polite">
+      <span id="recallText">Recall window 10s</span>
+      <button type="button" class="btn-warn" id="recallUndoBtn">Recall Undo (Z)</button>
+    </div>
+    <div class="alert-banner hidden" id="hudToast" role="alert"></div>
+  </div>
+
   <main class="shell" id="handArena">
     <section class="pane pane-hand" aria-label="Intent Hand">
       <div class="pane-head">
@@ -53,6 +61,7 @@
       <div class="spire-stage" id="spireStage">
         <canvas id="spireCanvas" width="320" height="120" aria-label="Mirror Spire clarity dial"></canvas>
       </div>
+      <div class="chip-row hidden" id="filterBar"></div>
       <div class="hand-list" id="handList" role="listbox" aria-label="Active 5-card inbox hand"></div>
       <div class="action-bar" role="group" aria-label="Card actions">
         <button type="button" class="btn-primary" data-act="seal">Seal (E)</button>
@@ -92,10 +101,6 @@
       <section class="panel-box" aria-label="Wax Seal Queue">
         <div class="pane-head">
           <h2>Wax Seal Queue</h2>
-          <div class="recall-bar hidden" id="recallBar">
-            <span id="recallText">Recall window 10s</span>
-            <button type="button" class="btn-warn" id="recallUndoBtn">Recall Undo (Z)</button>
-          </div>
         </div>
         <div class="queue-list" id="queueList"></div>
       </section>
@@ -130,6 +135,7 @@
       <button type="button" class="btn-ghost" id="closeReplyBtn">Close</button>
     </div>
     <p class="meta" id="replyMeta"></p>
+    <input type="text" id="replySubjectInput" aria-label="Reply subject" placeholder="Re: Subject">
     <div class="chip-row" role="group" aria-label="Coach move presets">
       <button type="button" class="btn-secondary" data-move="yes">Yes</button>
       <button type="button" class="btn-secondary" data-move="no">Graceful No</button>

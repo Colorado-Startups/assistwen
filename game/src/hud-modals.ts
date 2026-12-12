@@ -30,6 +30,9 @@ export interface ArenaHostState {
   chain: number;
   combo: { label: string; chips: number; mult: number; xp: number } | null;
   tab: ArenaTab;
+  senderFilter: string | null;
+  demoMode: boolean;
+  apiError: string | null;
   recall: { left: number; label: string; undo: () => void } | null;
   timer: ReturnType<typeof setInterval> | null;
 }
@@ -38,6 +41,12 @@ export interface ArenaHostApi {
   post: (path: string, body: unknown) => Promise<unknown>;
   setTab: (tab: ArenaTab) => void;
   render: () => void;
+  remount: () => void;
+}
+
+export interface BurstOptions {
+  readonly isVip?: boolean;
+  readonly unedited?: boolean;
 }
 
 const RANKS: Array<[number, string]> = [
@@ -59,11 +68,26 @@ const JOKER_IDS = [
   'voice_mirror',
 ];
 
+const NOISE_CLASSES = new Set(['newsletter', 'marketing', 'list']);
+
 function rankForXp(xp: number): string {
   return RANKS.find(([min]) => xp >= min)?.[1] ?? 'Dawnlight';
 }
 
-export function burst(S: ArenaHostState, label: string, base: number, m0: number, kind?: string): () => void {
+export function visibleHandCards(S: Pick<ArenaHostState, 'hand' | 'senderFilter'>): HandItem[] {
+  if (!S.senderFilter) return S.hand;
+  const f = S.senderFilter.trim().toLowerCase();
+  return S.hand.filter((c) => c.from_addr.trim().toLowerCase() === f);
+}
+
+export function burst(
+  S: ArenaHostState,
+  label: string,
+  base: number,
+  m0: number,
+  kind?: string,
+  opts: BurstOptions = {},
+): () => void {
   const px = S.spire.clarity_xp;
   const pr = S.spire.rank_key;
   const pc = S.chain;
@@ -72,7 +96,8 @@ export function burst(S: ArenaHostState, label: string, base: number, m0: number
   S.chain += 1;
   const chips =
     base +
-    (kind === 'reply' ? (j.includes('vip_beacon') ? 10 : 0) + (j.includes('voice_mirror') ? 12 : 0) : 0) +
+    (kind === 'reply' && opts.isVip === true && j.includes('vip_beacon') ? 10 : 0) +
+    (kind === 'reply' && opts.unedited === true && j.includes('voice_mirror') ? 12 : 0) +
     (kind === 'cull' && j.includes('sweep_lantern') ? 15 : 0);
   let mult =
     m0 +
@@ -121,6 +146,7 @@ export async function queueAction(
   mult = 1.5,
   bKind?: string,
   extraUndo?: () => void,
+  burstOpts?: BurstOptions,
 ): Promise<void> {
   let d = 'digest-local';
   if (crypto.subtle) {
@@ -131,7 +157,7 @@ export async function queueAction(
       .join('');
   }
   const id = `q_${Date.now()}`;
-  const undoScore = burst(S, cLabel, chips, mult, bKind);
+  const undoScore = burst(S, cLabel, chips, mult, bKind, burstOpts);
   S.queue.unshift({ id, kind, title, state: 'pending', digestShort: d });
   recall(S, host, title, () => {
     S.queue = S.queue.filter((x) => x.id !== id);
@@ -151,22 +177,29 @@ export function swapJoker(S: ArenaHostState, host: ArenaHostApi, index: number):
 }
 
 export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): void {
-  const cur = S.hand[S.sel];
+  const visible = visibleHandCards(S);
+  const cur = visible[S.sel];
   if (name === 'seal' && cur) {
-    const idx = S.sel;
-    const rem = S.hand.splice(idx, 1)[0]!;
-    S.sel = Math.min(idx, Math.max(0, S.hand.length - 1));
+    const prevSel = S.sel;
+    const rawIdx = S.hand.findIndex((c) => c.message_id === cur.message_id);
+    if (rawIdx < 0) return;
+    const rem = S.hand.splice(rawIdx, 1)[0]!;
+    const nextVisibleLen = visibleHandCards(S).length;
+    S.sel = Math.min(prevSel, Math.max(0, nextVisibleLen - 1));
     S.clears += 1;
     const fullHouse = S.clears >= 5 && S.hand.length === 0;
     const undoScore = burst(S, fullHouse ? 'Radiant Full House' : 'Clean Clear', fullHouse ? 60 : 25, fullHouse ? 3 : 1);
     recall(S, host, `Seal ${rem.subject}`, () => {
-      S.hand.splice(idx, 0, rem);
-      S.sel = idx;
+      S.hand.splice(rawIdx, 0, rem);
+      S.sel = prevSel;
       S.clears = Math.max(0, S.clears - 1);
       undoScore();
     });
     host.render();
   } else if (name === 'reply' && cur) {
+    const isVip =
+      S.contacts.some((c) => c.email.trim().toLowerCase() === cur.from_addr.trim().toLowerCase() && (c.vipTier ?? 0) > 0) ||
+      cur.sender_class === 'priority';
     openRapidReply({
       card: cur,
       initiatives: S.persona.initiatives,
@@ -177,9 +210,21 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
         if (res.nextAttunementPct !== prev) {
           void host.post('/api/persona', { styleAttunementPct: res.nextAttunementPct });
         }
-        void queueAction(S, host, 'reply', res.title, res.payloadText, 'Swift Reply', 30, 1.5, 'reply', () => {
-          S.persona.styleAttunementPct = prev;
-        });
+        void queueAction(
+          S,
+          host,
+          'reply',
+          res.title,
+          res.payloadText,
+          'Swift Reply',
+          30,
+          1.5,
+          'reply',
+          () => {
+            S.persona.styleAttunementPct = prev;
+          },
+          { isVip, unedited: res.acceptedUnedited },
+        );
       },
     });
   } else if (name === 'chrono' && S.slots[0]) {
@@ -208,15 +253,23 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
     );
   } else if (name === 'cull') {
     const ph = S.hand.slice();
+    const matching = ph.filter((c) => NOISE_CLASSES.has(c.sender_class ?? ''));
+    if (matching.length === 0) {
+      S.apiError = 'No newsletter or marketing cards in hand to cull.';
+      host.render();
+      return;
+    }
+    const prevSel = S.sel;
     const pc = S.spire.culls_count;
     const pp = S.deckPurityPct;
     const undoScore = burst(S, 'Cull Storm', 40, 1.5, 'cull');
-    S.hand = ph.filter((c) => c.sender_class !== 'newsletter');
-    S.sel = 0;
+    S.hand = ph.filter((c) => !NOISE_CLASSES.has(c.sender_class ?? ''));
+    S.sel = Math.min(prevSel, Math.max(0, visibleHandCards(S).length - 1));
     S.spire.culls_count += 1;
     S.deckPurityPct = Math.min(100, pp + 5);
     recall(S, host, 'Cull Storm Sweep', () => {
       S.hand = ph;
+      S.sel = prevSel;
       S.spire.culls_count = pc;
       S.deckPurityPct = pp;
       undoScore();
@@ -239,7 +292,7 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
 
 export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S: ArenaHostState, host: ArenaHostApi): Promise<void> {
   if (!mount || tab === 'hand') return;
-  const cur = S.hand[S.sel];
+  const cur = visibleHandCards(S)[S.sel];
   if (tab === 'chrono') {
     const { mountChronoGrid } = await import('./chrono-grid.js');
     mountChronoGrid(
@@ -259,9 +312,18 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
             'chrono',
           ),
         onProtectFocus: (id) => {
-          S.focusCharters = S.focusCharters.map((c) => (c.id === id ? { ...c, protected: !c.protected } : c));
-          recall(S, host, `Focus ${id}`, burst(S, 'Focus Shield', 20, 1.5));
-          void host.post('/api/persona', { initiativesMd: S.persona.initiatives.map((x) => `- ${x}`).join('\n') });
+          const prev = S.focusCharters;
+          S.focusCharters = prev.map((c) => (c.id === id ? { ...c, protected: !c.protected } : c));
+          const undoScore = burst(S, 'Focus Shield', 20, 1.5);
+          recall(S, host, `Focus ${id}`, () => {
+            S.focusCharters = prev;
+            undoScore();
+            if (S.tab === 'chrono') host.remount();
+          });
+          void host.post('/api/persona', {
+            initiativesMd: S.persona.initiatives.map((x) => `- ${x}`).join('\n'),
+            focusCharters: S.focusCharters,
+          });
           host.render();
         },
       },
@@ -274,18 +336,19 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
       {
         onToggleVip: (addr, vipTier) => {
           const prev = S.contacts;
-          const undo = burst(S, 'VIP Beacon', 20, 1.5, 'reply');
+          const undo = burst(S, 'VIP Beacon', 20, 1.5, 'reply', { isVip: vipTier > 0 });
           S.contacts = prev.map((c) => (c.email === addr ? { ...c, vipTier } : c));
           recall(S, host, `VIP ${addr}`, () => {
             S.contacts = prev;
             undo();
+            if (S.tab === 'contacts') host.remount();
           });
           void host.post('/api/contacts', { addr, vipTier });
           host.render();
         },
         onFilterSender: (addr) => {
-          const idx = S.hand.findIndex((h) => h.from_addr.toLowerCase().includes(addr.toLowerCase()));
-          if (idx >= 0) S.sel = idx;
+          S.senderFilter = addr.trim().toLowerCase() || null;
+          S.sel = 0;
           host.setTab('hand');
         },
       },
@@ -310,6 +373,7 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
           recall(S, host, 'Save persona', () => {
             S.persona = prev;
             undo();
+            if (S.tab === 'style') host.remount();
           });
           void host.post('/api/persona', {
             initiativesMd: p.initiatives.map((x) => `- ${x}`).join('\n'),
@@ -323,9 +387,14 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
           const pp = S.deckPurityPct;
           const pc = S.spire.culls_count;
           const ph = S.hand.slice();
-          const low = addr.toLowerCase();
-          S.noiseSenders = ps.filter((s) => s.addr.toLowerCase() !== low);
-          S.hand = ph.filter((h) => h.from_addr.toLowerCase() !== low);
+          const prevSel = S.sel;
+          const selectedId = visibleHandCards(S)[prevSel]?.message_id;
+          const low = addr.trim().toLowerCase();
+          S.noiseSenders = ps.filter((s) => s.addr.trim().toLowerCase() !== low);
+          S.hand = ph.filter((h) => h.from_addr.trim().toLowerCase() !== low);
+          const nextVis = visibleHandCards(S);
+          const keptIdx = selectedId ? nextVis.findIndex((h) => h.message_id === selectedId) : -1;
+          S.sel = keptIdx >= 0 ? keptIdx : Math.min(prevSel, Math.max(0, nextVis.length - 1));
           S.spire.culls_count += 1;
           S.deckPurityPct = Math.min(100, pp + 8);
           void queueAction(
@@ -343,6 +412,8 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
               S.deckPurityPct = pp;
               S.spire.culls_count = pc;
               S.hand = ph;
+              S.sel = prevSel;
+              if (S.tab === 'style') host.remount();
             },
           );
         },
@@ -442,6 +513,19 @@ const BANNED_CLICHES = [
 ] as const;
 
 const URL_RE = new RegExp(`https?:${String.fromCharCode(47, 47)}\\S+`, 'gi');
+
+function sanitizeIncomingSubject(raw: string): string {
+  const emDash = String.fromCharCode(0x2014);
+  const enDash = ` ${String.fromCharCode(0x2013)} `;
+  return raw
+    .split(emDash)
+    .join('-')
+    .split(enDash)
+    .join(' - ')
+    .replace(/\[image:/gi, '[img:')
+    .replace(/Reference\//gi, 'Ref/')
+    .trim();
+}
 
 export function countReplySentences(body: string): number {
   const trimmed = body.trim();
@@ -562,6 +646,7 @@ export function openPalette(actions: PaletteActions, q = ''): void {
     ['Attach Drive Scroll (C)', () => actions.act('scroll')],
     ['Cull newsletter storm (F)', () => actions.act('cull')],
     ['Propose unsubscribe (U)', () => actions.act('unsub')],
+    ['Open Hand', () => actions.setTab('hand')],
     ['Open Chrono-Grid', () => actions.setTab('chrono')],
     ['Open Contacts Hub', () => actions.setTab('contacts')],
     ['Open Style & Prune Quest', () => actions.setTab('style')],
@@ -599,36 +684,41 @@ export function openQuietSpire(info: QuietSpireSummary): void {
   if (!dlg.open) dlg.showModal();
 }
 
-function buildMoveDraft(move: string, card: RapidReplyCard, initiatives: readonly string[]): string {
+function buildMoveDraft(move: string, cardSubject: string, initiatives: readonly string[]): string {
   const focusNote = initiatives[0] ? ` Keeping ${initiatives[0]} on track.` : '';
   if (move === 'no') {
-    return `Thanks for reaching out on ${card.subject}. I am passing on this right now to protect focus.${focusNote}`;
+    return `Thanks for reaching out on ${cardSubject}. I am passing on this right now to protect focus.${focusNote}`;
   }
   if (move === 'redirect') {
-    return `Thanks for sending ${card.subject}. Please route this to the team lead so it moves forward cleanly.`;
+    return `Thanks for sending ${cardSubject}. Please route this to the team lead so it moves forward cleanly.`;
   }
   if (move === 'boundary') {
-    return `Received ${card.subject}. I will review this during my next focus block and reply by tomorrow.`;
+    return `Received ${cardSubject}. I will review this during my next focus block and reply by tomorrow.`;
   }
-  return `Confirmed on ${card.subject}. I will follow up with the next step shortly.${focusNote}`;
+  return `Confirmed on ${cardSubject}. I will follow up with the next step shortly.${focusNote}`;
 }
 
 export function openRapidReply(opts: RapidReplyOptions): void {
   const dlg = document.getElementById('replyDialog') as HTMLDialogElement | null;
   const meta = document.getElementById('replyMeta');
+  const subjInput = document.getElementById('replySubjectInput') as HTMLInputElement | null;
   const input = document.getElementById('replyDraftInput') as HTMLTextAreaElement | null;
   const status = document.getElementById('replyVoiceStatus');
   const stageBtn = document.getElementById('replyStageBtn') as HTMLButtonElement | null;
   const closeBtn = document.getElementById('closeReplyBtn');
   if (!dlg || !meta || !input || !status || !stageBtn) return;
 
+  const cleanSubj = sanitizeIncomingSubject(opts.card.subject);
   let edited = false;
-  meta.textContent = `To: ${opts.card.from_addr} | Re: ${opts.card.subject}`;
-  input.value = buildMoveDraft('yes', opts.card, opts.initiatives);
+  meta.textContent = `To: ${opts.card.from_addr}`;
+  if (subjInput) subjInput.value = `Re: ${cleanSubj}`;
+  input.value = buildMoveDraft('yes', cleanSubj, opts.initiatives);
+
+  const currentSubject = () => (subjInput ? subjInput.value.trim() : `Re: ${cleanSubj}`);
 
   const refreshGate = () => {
     const res = checkReplyVoice({
-      subject: `Re: ${opts.card.subject}`,
+      subject: currentSubject(),
       body: input.value,
       initiatives: opts.initiatives,
     });
@@ -644,6 +734,12 @@ export function openRapidReply(opts: RapidReplyOptions): void {
     }
   };
 
+  if (subjInput) {
+    subjInput.oninput = () => {
+      edited = true;
+      refreshGate();
+    };
+  }
   input.oninput = () => {
     edited = true;
     refreshGate();
@@ -652,7 +748,7 @@ export function openRapidReply(opts: RapidReplyOptions): void {
   dlg.querySelectorAll<HTMLElement>('[data-move]').forEach((btn) => {
     btn.onclick = () => {
       edited = false;
-      input.value = buildMoveDraft(btn.dataset['move'] ?? 'yes', opts.card, opts.initiatives);
+      input.value = buildMoveDraft(btn.dataset['move'] ?? 'yes', cleanSubj, opts.initiatives);
       refreshGate();
     };
   });
@@ -662,8 +758,9 @@ export function openRapidReply(opts: RapidReplyOptions): void {
   }
 
   stageBtn.onclick = () => {
+    const subj = currentSubject();
     const gate = checkReplyVoice({
-      subject: `Re: ${opts.card.subject}`,
+      subject: subj,
       body: input.value,
       initiatives: opts.initiatives,
     });
@@ -672,8 +769,8 @@ export function openRapidReply(opts: RapidReplyOptions): void {
     const nextAttunementPct = computeAttunement(opts.attunementPct, acceptedUnedited);
     dlg.close();
     opts.onStage({
-      title: `Reply draft: ${opts.card.subject}`,
-      payloadText: `To: ${opts.card.from_addr}\nSubject: Re: ${opts.card.subject}\n\n${input.value.trim()}`,
+      title: `Reply draft: ${subj || cleanSubj}`,
+      payloadText: `To: ${opts.card.from_addr}\nSubject: ${subj}\n\n${input.value.trim()}`,
       nextAttunementPct,
       acceptedUnedited,
     });

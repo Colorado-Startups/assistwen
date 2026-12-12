@@ -35,6 +35,7 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   const css = fs.readFileSync(path.join(PUBLIC_DIR, 'styles.css'), 'utf8');
   const appJs = fs.readFileSync(path.join(PUBLIC_DIR, 'app.js'), 'utf8');
   const modalsJs = fs.readFileSync(path.join(PUBLIC_DIR, 'hud-modals.js'), 'utf8');
+  const canvasJs = fs.readFileSync(path.join(PUBLIC_DIR, 'spire-canvas.js'), 'utf8');
 
   assert.match(html, /Content-Security-Policy/i);
   assert.match(html, /Pause motion/);
@@ -46,10 +47,20 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   assert.match(html, /id="purityValue"/);
   assert.match(html, /id="attunementValue"/);
   assert.match(html, /id="replyDialog"/);
+  assert.match(html, /id="replySubjectInput"/);
+  assert.match(html, /id="workspaceBars"/);
+  assert.match(html, /id="hudToast"/);
+  assert.match(html, /id="filterBar"/);
   assert.match(html, /role="tablist"/);
   for (const tab of ['hand', 'chrono', 'contacts', 'style', 'scrolls']) {
     assert.match(html, new RegExp(`role="tab"[^>]*data-tab="${tab}"`));
   }
+
+  // Recall bar sits outside #spireRibbon and #handArena so it remains visible across all tabs and Hide Game HUD.
+  const recallIdx = html.indexOf('id="recallBar"');
+  const ribbonEnd = html.indexOf('</section>', html.indexOf('id="spireRibbon"'));
+  const handStart = html.indexOf('id="handArena"');
+  assert.ok(recallIdx > ribbonEnd && recallIdx < handStart, 'recallBar must live in workspaceBars between ribbon and handArena');
 
   assert.match(css, /#ffffff/i);
   assert.match(css, /#001970/i);
@@ -60,6 +71,13 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   assert.match(appJs, /\.\/spire-canvas\.js/);
   assert.match(appJs, /\.\/hud-modals\.js/);
   assert.match(appJs, /\.\/demo\.js/);
+  assert.match(appJs, /lastContactAt/);
+  assert.match(appJs, /senderFilter/);
+  const renderBlock = appJs.slice(appJs.indexOf('function render('), appJs.indexOf('const act ='));
+  assert.doesNotMatch(renderBlock, /mountArenaTab/, 'render() must not remount active arena on 1s recall ticks');
+
+  assert.match(canvasJs, /clearRect\(0,\s*0,\s*canvas\.width,\s*canvas\.height\)/);
+
   for (const ep of ['spire', 'hand', 'calendar', 'contacts', 'persona', 'deck-purity', 'scrolls', 'approvals']) {
     assert.ok(appJs.includes(ep), `app.js missing bootstrap endpoint ${ep}`);
   }
@@ -94,7 +112,7 @@ test('chrono.js pure helpers compute 70% cap and detect external recipients', as
   assert.equal(open[0].startAt, '2026-12-11T16:00:00.000Z');
 });
 
-test('hud-modals.js Voice Gate, Style Attunement, and Balatro combo burst enforce Mirror Spire v2 rules', async () => {
+test('hud-modals.js Voice Gate, Style Attunement, honest Jokers, Cull Storm, and sender filter enforce v2 rules', async () => {
   const modals = await import(pathToFileURL(path.join(PUBLIC_DIR, 'hud-modals.js')).href);
 
   const okDraft = modals.checkReplyVoice({
@@ -136,36 +154,65 @@ test('hud-modals.js Voice Gate, Style Attunement, and Balatro combo burst enforc
   assert.equal(modals.computeAttunement(80, true), 83);
   assert.equal(modals.computeAttunement(80, false), 68);
 
-  const state = {
+  const makeState = () => ({
     spire: { clarity_xp: 280, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
     ownerDomain: 'example.com',
-    hand: [],
+    hand: [
+      { id: 1, message_id: 'm1', thread_key: 't1', from_addr: 'vip@example.com', subject: 'VIP', sender_class: 'priority' },
+      { id: 2, message_id: 'm2', thread_key: 't2', from_addr: 'news@promo.example.net', subject: 'Promo', sender_class: 'marketing' },
+    ],
     events: [],
     slots: [],
     scrolls: [],
     contacts: [],
     persona: { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] },
-    deckPurityPct: 100,
+    deckPurityPct: 80,
     noiseSenders: [],
     focusCharters: [],
-    jokers: ['dawn_shield', 'vip_beacon', 'chrono_glass'],
+    jokers: ['dawn_shield', 'vip_beacon', 'voice_mirror'],
     queue: [],
     sel: 0,
     clears: 0,
     chain: 0,
     combo: null as { label: string; chips: number; mult: number; xp: number } | null,
     tab: 'hand' as const,
+    senderFilter: null as string | null,
+    demoMode: true,
+    apiError: null as string | null,
     recall: null,
     timer: null,
-  };
-  const undo = modals.burst(state, 'Swift Reply', 30, 1.5, 'reply');
-  assert.equal(state.combo?.chips, 40);
-  assert.equal(state.combo?.mult, 1.5);
-  assert.equal(state.combo?.xp, 60);
-  assert.equal(state.spire.clarity_xp, 340);
-  assert.equal(state.spire.rank_key, 'Lantern');
-  undo();
-  assert.equal(state.spire.clarity_xp, 280);
-  assert.equal(state.spire.accuracy_shield, 0);
-  assert.equal(state.chain, 0);
+  });
+
+  // Honest VIP + unedited Joker chips
+  const vipState = makeState();
+  const undoVip = modals.burst(vipState, 'Swift Reply', 30, 1.5, 'reply', { isVip: true, unedited: true });
+  assert.equal(vipState.combo?.chips, 52);
+  assert.equal(vipState.combo?.xp, 78);
+  assert.equal(vipState.spire.rank_key, 'Lantern');
+  undoVip();
+  assert.equal(vipState.spire.clarity_xp, 280);
+  assert.equal(vipState.spire.accuracy_shield, 0);
+
+  // Non-VIP + edited reply gets base chips only (30, not +10/+12)
+  const plainState = makeState();
+  modals.burst(plainState, 'Swift Reply', 30, 1.5, 'reply', { isVip: false, unedited: false });
+  assert.equal(plainState.combo?.chips, 30);
+
+  // Exact sender filter
+  const filterState = makeState();
+  filterState.senderFilter = 'vip@example.com';
+  assert.equal(modals.visibleHandCards(filterState).length, 1);
+  assert.equal(modals.visibleHandCards(filterState)[0]?.message_id, 'm1');
+
+  // Cull Storm matches marketing/newsletter/list and no-ops when empty
+  const cullState = makeState();
+  const hostStub = { post: async () => null, setTab: () => {}, render: () => {}, remount: () => {} };
+  modals.runAction('cull', cullState, hostStub);
+  assert.equal(cullState.hand.length, 1);
+  assert.equal(cullState.spire.culls_count, 1);
+  const xpAfterFirstCull = cullState.spire.clarity_xp;
+  modals.runAction('cull', cullState, hostStub);
+  assert.equal(cullState.spire.clarity_xp, xpAfterFirstCull);
+  assert.equal(cullState.spire.culls_count, 1);
+  if (cullState.timer) clearInterval(cullState.timer);
 });

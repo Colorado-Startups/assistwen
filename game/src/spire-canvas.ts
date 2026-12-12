@@ -8,6 +8,7 @@ export interface SpireCanvasState {
 }
 
 let viewerLoaded = false;
+let viewerFn: ((canvas: HTMLCanvasElement | null) => void) | null = null;
 let latestInfo: SpireCanvasState | null = null;
 
 function paintSpireBase(canvas: HTMLCanvasElement, info: SpireCanvasState): void {
@@ -15,8 +16,11 @@ function paintSpireBase(canvas: HTMLCanvasElement, info: SpireCanvasState): void
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  if (!viewerLoaded || info.reducedMotion) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (viewerFn && !info.reducedMotion) {
+    viewerFn(canvas);
+  } else {
     const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
     g.addColorStop(0, '#001970');
     g.addColorStop(1, '#0d9488');
@@ -42,7 +46,7 @@ export function drawSpire(canvas: HTMLCanvasElement | null, info: SpireCanvasSta
     viewerLoaded = true;
     import('./glb-viewer.js')
       .then((m) => {
-        m.mountSpireCanvas(canvas);
+        viewerFn = m.mountSpireCanvas;
         if (latestInfo) paintSpireBase(canvas, latestInfo);
       })
       .catch(() => {
