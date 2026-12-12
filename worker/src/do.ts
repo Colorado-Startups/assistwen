@@ -69,6 +69,10 @@ function parseScopeSet(header: string | null): Set<string> {
   return new Set(header.trim().split(/\s+/).filter(Boolean));
 }
 
+function isOwnerRequest(request: Request): boolean {
+  return request.headers.get('x-assistwen-owner') === '1';
+}
+
 export interface DurableContextLike {
   readonly storage: DurableStorage;
   blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T> | T;
@@ -1437,12 +1441,21 @@ export class AssistwenSpire {
   }
 
   private async handleApiPostRoute(u: URL, request: Request): Promise<Response | null> {
-    if (u.pathname === '/api/contacts') return this.handleApiPostContacts(request);
-    if (u.pathname === '/api/persona') return this.handleApiPostPersona(request);
-    if (u.pathname === '/api/sync-now') return json(await this.runEdgeSync());
-    if (u.pathname === '/api/jokers') return this.handleApiPostJokers(request);
-    if (u.pathname === '/api/rest-day') return this.handleApiPostRestDay(request);
     if (u.pathname === '/api/triage') return this.handleApiPostTriage(request);
+    if (
+      u.pathname === '/api/contacts' ||
+      u.pathname === '/api/persona' ||
+      u.pathname === '/api/sync-now' ||
+      u.pathname === '/api/jokers' ||
+      u.pathname === '/api/rest-day'
+    ) {
+      if (!isOwnerRequest(request)) return json({ error: 'owner_token_required' }, 403);
+      if (u.pathname === '/api/contacts') return this.handleApiPostContacts(request);
+      if (u.pathname === '/api/persona') return this.handleApiPostPersona(request);
+      if (u.pathname === '/api/sync-now') return json(await this.runEdgeSync());
+      if (u.pathname === '/api/jokers') return this.handleApiPostJokers(request);
+      return this.handleApiPostRestDay(request);
+    }
     return null;
   }
 

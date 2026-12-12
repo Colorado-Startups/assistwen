@@ -1005,11 +1005,72 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
     403,
   );
 
-  // Trigger authenticated POST /api/sync-now
+  // Owner-only guard: OAuth tokens (even with full read+propose scope and spoofed x-assistwen-owner header)
+  // are rejected with 403 owner_token_required on all 5 owner-configuration/sync write routes, while POST /api/triage works.
+  const ownerOnlyRoutes: Array<{ path: string; body: unknown }> = [
+    { path: '/api/persona', body: { styleAttunementPct: 99 } },
+    { path: '/api/contacts', body: { addr: 'vip@partner.example.org', vipTier: 3 } },
+    { path: '/api/jokers', body: { jokers: ['dawn_shield'] } },
+    { path: '/api/rest-day', body: { date: '2026-12-13' } },
+    { path: '/api/sync-now', body: {} },
+  ];
+  for (const route of ownerOnlyRoutes) {
+    const oauthRes = await worker.fetch(
+      new Request(`https://spire.example.com${route.path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${fullToken}`,
+          'content-type': 'application/json',
+          'x-assistwen-owner': '1',
+        },
+        body: JSON.stringify(route.body),
+      }),
+      env,
+    );
+    assert.equal(oauthRes.status, 403, `Expected 403 for OAuth token on ${route.path}`);
+    assert.deepEqual(await oauthRes.json(), { error: 'owner_token_required' });
+
+    const directMissingHeader = await spire.fetch(
+      new Request(`https://spire.example.com${route.path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(route.body),
+      }),
+    );
+    assert.equal(directMissingHeader.status, 403, `Expected 403 for direct DO call without owner header on ${route.path}`);
+    assert.deepEqual(await directMissingHeader.json(), { error: 'owner_token_required' });
+
+    const directZeroHeader = await spire.fetch(
+      new Request(`https://spire.example.com${route.path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-assistwen-owner': '0' },
+        body: JSON.stringify(route.body),
+      }),
+    );
+    assert.equal(directZeroHeader.status, 403, `Expected 403 for direct DO call with x-assistwen-owner: 0 on ${route.path}`);
+    assert.deepEqual(await directZeroHeader.json(), { error: 'owner_token_required' });
+  }
+
+  const oauthTriage = await worker.fetch(
+    new Request('https://spire.example.com/api/triage', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${fullToken}`,
+        'content-type': 'application/json',
+        'x-assistwen-owner': '1',
+      },
+      body: JSON.stringify({ kind: 'reply', title: 'Propose Reply', payloadText: 'Draft text for owner review.' }),
+    }),
+    env,
+  );
+  assert.equal(oauthTriage.status, 200);
+  assert.equal(((await oauthTriage.json()) as { state: string }).state, 'pending');
+
+  // Trigger owner-authenticated POST /api/sync-now
   const syncNowRes = await worker.fetch(
     new Request('https://spire.example.com/api/sync-now', {
       method: 'POST',
-      headers: { authorization: `Bearer ${fullToken}` },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
     }),
     env,
   );
@@ -1035,7 +1096,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   )[0]!;
   assert.equal(edgeTruncated.len, 16_384);
 
-  // GET /api/contacts & POST /api/contacts
+  // GET /api/contacts & owner-only POST /api/contacts
   const contactsRes = await worker.fetch(
     new Request('https://spire.example.com/api/contacts', { headers: { authorization: `Bearer ${readToken}` } }),
     env,
@@ -1062,7 +1123,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const contactPostBad = await worker.fetch(
     new Request('https://spire.example.com/api/contacts', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ addr: 'not-an-email', vipTier: 1 }),
     }),
     env,
@@ -1072,7 +1133,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const contactPostOk = await worker.fetch(
     new Request('https://spire.example.com/api/contacts', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ addr: 'vip@partner.example.org', vipTier: 3 }),
     }),
     env,
@@ -1092,7 +1153,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   assert.equal(contactsAfter.contacts[0]?.vipTier, 3);
   assert.equal(contactsAfter.contacts[0]?.name, contactsJson.contacts[0]?.name);
 
-  // GET /api/persona & POST /api/persona
+  // GET /api/persona & owner-only POST /api/persona
   const personaGet = await worker.fetch(
     new Request('https://spire.example.com/api/persona', { headers: { authorization: `Bearer ${readToken}` } }),
     env,
@@ -1105,7 +1166,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const personaPost = await worker.fetch(
     new Request('https://spire.example.com/api/persona', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ styleAttunementPct: 94, standingReplies: { ack: 'Got it, thanks.' } }),
     }),
     env,
@@ -1127,11 +1188,11 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   assert.equal(purityJson.totalCount, 4);
   assert.equal(purityJson.deckPurityPct, 75);
 
-  // POST /api/jokers + POST /api/rest-day
+  // Owner-only POST /api/jokers + POST /api/rest-day
   const badJoker = await worker.fetch(
     new Request('https://spire.example.com/api/jokers', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jokers: ['not_a_joker'] }),
     }),
     env,
@@ -1141,7 +1202,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const goodJoker = await worker.fetch(
     new Request('https://spire.example.com/api/jokers', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jokers: ['dawn_shield', 'vip_beacon', 'voice_mirror', 'scroll_binder'] }),
     }),
     env,
@@ -1152,7 +1213,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const restAdd = await worker.fetch(
     new Request('https://spire.example.com/api/rest-day', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ date: '2026-12-13' }),
     }),
     env,
@@ -1163,7 +1224,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
   const restToggleOff = await worker.fetch(
     new Request('https://spire.example.com/api/rest-day', {
       method: 'POST',
-      headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ date: '2026-12-13' }),
     }),
     env,
@@ -1175,7 +1236,7 @@ test('Edge DO enforces 16 KB truncation, 90-day body compaction, cron-sync, sync
     const badRest = await worker.fetch(
       new Request('https://spire.example.com/api/rest-day', {
         method: 'POST',
-        headers: { authorization: `Bearer ${proposeToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
         body: JSON.stringify({ date: badDate }),
       }),
       env,
