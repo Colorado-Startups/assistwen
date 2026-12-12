@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
 
       - name: Check upstream Assistwen main SHA and version
@@ -77,21 +77,30 @@ jobs:
         if: steps.upstream.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           NEXT_SHA: ${{ steps.upstream.outputs.sha }}
           SHORT_SHA: ${{ steps.upstream.outputs.short_sha }}
           NEXT_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
           BRANCH="chore/bump-assistwen-${SHORT_SHA}"
+          OPEN_PRS="$(gh pr list --head "${BRANCH}" --state open --json number --jq 'length')"
+          if [ "${OPEN_PRS}" -gt 0 ]; then
+            echo "Open PR already exists for ${BRANCH}; skipping push."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "${BRANCH}"
           git add product.lock
           git commit -s -m "chore: bump product.lock to ${NEXT_VERSION} (${SHORT_SHA})"
-          git push -u origin "${BRANCH}" --force-with-lease
-          EXISTING="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
-          if [ -z "${EXISTING}" ]; then
-            gh pr create \
-              --title "chore: bump Assistwen to ${NEXT_VERSION} (${SHORT_SHA})" \
-              --body "Updates \`product.lock\` to \`Colorado-Startups/assistwen\` \`main\` commit \`${NEXT_SHA}\` (version \`${NEXT_VERSION}\`)." \
-              --head "${BRANCH}"
+          REMOTE_SHA="$(git ls-remote origin "refs/heads/${BRANCH}" | awk '{print $1}')"
+          if [ -n "${REMOTE_SHA}" ]; then
+            git push --force-with-lease="refs/heads/${BRANCH}:${REMOTE_SHA}" origin "HEAD:refs/heads/${BRANCH}"
+          else
+            git push origin "HEAD:refs/heads/${BRANCH}"
           fi
+          gh pr create \
+            --base "${DEFAULT_BRANCH}" \
+            --title "chore: bump Assistwen to ${NEXT_VERSION} (${SHORT_SHA})" \
+            --body "Updates \`product.lock\` to \`Colorado-Startups/assistwen\` \`main\` commit \`${NEXT_SHA}\` (version \`${NEXT_VERSION}\`)." \
+            --head "${BRANCH}"

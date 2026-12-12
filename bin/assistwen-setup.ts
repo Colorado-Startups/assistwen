@@ -51,14 +51,20 @@ function assertNoSymlinkPath(candidate: string): void {
   }
 }
 
-const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc']);
-
 function assertSafeVaultRoot(resolvedTarget: string): void {
-  const parent = path.dirname(resolvedTarget);
-  if (parent !== resolvedTarget && !(process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(parent))) {
-    assertNoSymlinkPath(parent);
+  const parsed = path.parse(resolvedTarget);
+  const relFromRoot = resolvedTarget.slice(parsed.root.length);
+  const parts = relFromRoot.split(path.sep).filter(Boolean);
+  let prefix = parsed.root;
+
+  for (const part of parts) {
+    prefix = path.join(prefix, part);
+    if (process.platform === 'darwin' && /^\/(tmp|var|etc)$/.test(prefix)) {
+      continue;
+    }
+    assertNoSymlinkPath(prefix);
   }
-  assertNoSymlinkPath(resolvedTarget);
+
   if (fs.existsSync(resolvedTarget) && !fs.lstatSync(resolvedTarget).isDirectory()) {
     throw new Error(`Vault target exists and is not a directory: ${resolvedTarget}`);
   }
@@ -107,10 +113,14 @@ function walkTemplates(rootDir: string, subDir = ''): TemplateEntry[] {
     if (entry.isDirectory()) {
       out.push(...walkTemplates(rootDir, rel));
     } else if (entry.isFile()) {
-      out.push({ relativePath: rel.split(path.sep).join('/'), sourcePath: full });
+      const rawRel = rel.split(path.sep).join('/');
+      const relativePath = rawRel === 'gitignore' ? '.gitignore' : rawRel;
+      out.push({ relativePath, sourcePath: full });
     }
   }
-  return out;
+  return out.sort((a, b) =>
+    a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0,
+  );
 }
 
 function atomicWriteFile(destPath: string, content: Buffer): void {
@@ -124,8 +134,8 @@ export function buildNextSteps(vaultDir: string, mcpUrl: string | null): readonl
   const connectUrl = mcpUrl ?? 'https://<your-worker>.workers.dev/mcp';
   return [
     `1. Review ${vaultDir}/initiatives.md, style.md, and rules.json (replace @example.* placeholders; keep zero mail content or secrets in git).`,
-    `2. Initialize your private GitHub vault: cd ${JSON.stringify(vaultDir)} && git init && git add . && git commit -s -m "chore: init assistwen vault"`,
-    '3. Deploy your $0 Cloudflare Edge Worker + SQLite Durable Object: cp worker/wrangler.example.jsonc worker/wrangler.jsonc && npx wrangler secret put LINK_HMAC_SECRET --config worker/wrangler.jsonc && npx wrangler secret put MCP_BEARER_TOKEN --config worker/wrangler.jsonc && npx wrangler deploy --config worker/wrangler.jsonc',
+    `2. Initialize your private GitHub vault: (cd ${JSON.stringify(vaultDir)} && git init && git add . && git commit -s -m "chore: initialize Assistwen buyer vault")`,
+    '3. Deploy your $0 Cloudflare Edge Worker + SQLite Durable Object from an Assistwen checkout (if installed via npm, run: git clone https://github.com/Colorado-Startups/assistwen.git && cd assistwen): cp worker/wrangler.example.jsonc worker/wrangler.jsonc && npx wrangler secret put LINK_HMAC_SECRET --config worker/wrangler.jsonc && npx wrangler secret put MCP_BEARER_TOKEN --config worker/wrangler.jsonc && npx wrangler deploy --config worker/wrangler.jsonc',
     `4. Connect your AI Desktop app over Remote /mcp: assistwen-connect --client all --url ${connectUrl}`,
   ];
 }

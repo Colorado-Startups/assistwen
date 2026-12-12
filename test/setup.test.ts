@@ -70,10 +70,15 @@ test('initBuyerVault scaffolds all 7 buyer vault files safely and respects dryRu
     assert.ok(Array.isArray(rules.standing_replies) && rules.standing_replies.length >= 1);
     assert.equal(rules.focus_hours.max_calendar_load_percent, 70);
 
-    // Bump workflow pins actions/checkout by 40-hex commit SHA on ref: main
+    // Bump workflow pins actions/checkout by 40-hex commit SHA and uses dynamic default branch + safe push
     const bumpYml = fs.readFileSync(path.join(vaultDir, '.github/workflows/bump.yml'), 'utf8');
     assert.match(bumpYml, /uses:\s*actions\/checkout@[0-9a-f]{40}/);
-    assert.match(bumpYml, /ref:\s*main/);
+    assert.match(bumpYml, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
+    assert.match(bumpYml, /DEFAULT_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
+    assert.match(bumpYml, /--base "\$\{DEFAULT_BRANCH\}"/);
+    assert.match(bumpYml, /gh pr list --head "\$\{BRANCH\}" --state open --json number --jq 'length'/);
+    assert.match(bumpYml, /git ls-remote origin "refs\/heads\/\$\{BRANCH\}"/);
+    assert.match(bumpYml, /--force-with-lease="refs\/heads\/\$\{BRANCH\}:\$\{REMOTE_SHA\}"/);
     assert.match(bumpYml, /schedule:/);
     assert.match(bumpYml, /workflow_dispatch:/);
 
@@ -99,9 +104,11 @@ test('initBuyerVault refuses symlinked vault directories, symlinked parents, and
     fs.symlinkSync(realDir, symVault);
     assert.throws(() => initBuyerVault(symVault), /Refusing symlink/);
 
-    // 2. Symlinked parent directory
+    // 2. Symlinked parent directory (direct child and nested nonexistent target)
     const nestedUnderSym = path.join(symVault, 'child-vault');
     assert.throws(() => initBuyerVault(nestedUnderSym), /Refusing symlink/);
+    const deepNestedUnderSym = path.join(symVault, 'nested', 'vault');
+    assert.throws(() => initBuyerVault(deepNestedUnderSym), /Refusing symlink/);
 
     // 3. Symlinked subdir inside target vault
     const partialVault = path.join(tmp, 'partial-vault');
@@ -159,6 +166,8 @@ test('CLI supports --vault-dir, --worker-url, --dry-run and prints wrangler depl
       { encoding: 'utf8' },
     );
     assert.match(dryOut, /dry-run/);
+    assert.match(dryOut, /\(cd .* && git init && git add \. && git commit -s -m "chore: initialize Assistwen buyer vault"\)/);
+    assert.match(dryOut, /git clone https:\/\/github\.com\/Colorado-Startups\/assistwen\.git && cd assistwen/);
     assert.match(dryOut, /wrangler deploy/);
     assert.match(dryOut, /assistwen-connect --client all --url https:\/\/spire\.example\.workers\.dev\/mcp/);
     assert.equal(fs.existsSync(vaultDir), false);
@@ -182,6 +191,33 @@ test('CLI supports --vault-dir, --worker-url, --dry-run and prints wrangler depl
         stdio: 'pipe',
       }),
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('npm pack tarball includes templates/buyer-vault/gitignore and initBuyerVault maps it to .gitignore', () => {
+  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const packOut = execFileSync(npmBin, ['pack', '--dry-run', '--ignore-scripts', '--json'], {
+    encoding: 'utf8',
+  });
+  type PackEntry = { files?: Array<{ path: string }> };
+  const parsed = JSON.parse(packOut) as PackEntry[] | Record<string, PackEntry>;
+  const firstEntry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  const packedPaths = new Set((firstEntry?.files ?? []).map((f) => f.path));
+  assert.equal(packedPaths.has('templates/buyer-vault/gitignore'), true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-pack-vault-'));
+  try {
+    const vaultDir = path.join(tmp, 'vault');
+    const result = initBuyerVault(vaultDir);
+    assert.equal(result.files.length, 7);
+    assert.deepEqual(
+      result.files.map((f) => f.relativePath),
+      EXPECTED_FILES,
+    );
+    assert.equal(fs.existsSync(path.join(vaultDir, '.gitignore')), true);
+    assert.equal(fs.existsSync(path.join(vaultDir, 'gitignore')), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
