@@ -156,17 +156,12 @@ export function resolveClientPath(client: string, options: ClientOptions = {}): 
       if (platform === 'win32') return path.join(appData, 'Claude', 'claude_desktop_config.json');
       return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
     case 'chatgpt':
-      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'ChatGPT', 'mcp.json');
-      if (platform === 'win32') return path.join(appData, 'ChatGPT', 'mcp.json');
-      return path.join(home, '.config', 'chatgpt', 'mcp.json');
     case 'codex':
       return path.join(home, '.codex', 'config.toml');
     case 'copilot':
       return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
     case 'grok':
-      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Grok', 'mcp.json');
-      if (platform === 'win32') return path.join(appData, 'Grok', 'mcp.json');
-      return path.join(home, '.config', 'grok', 'mcp.json');
+      return path.join(home, '.grok', 'config.toml');
     case 'lmstudio':
       return path.join(home, '.lmstudio', 'mcp.json');
     case 'anythingllm':
@@ -273,12 +268,8 @@ function entryForJsonClient(
       return { rootKey: 'context_servers', value: { url: mcpUrl } };
     case 'claude':
       return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
-    case 'chatgpt':
-      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
     case 'copilot':
       return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
-    case 'grok':
-      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
     case 'lmstudio':
       return { rootKey: 'mcpServers', value: { url: mcpUrl } };
     case 'anythingllm':
@@ -373,7 +364,7 @@ export function mergeCodexToml(existingText: string, mcpUrl: string, uninstall =
   for (const line of lines) {
     const trimmed = line.trim();
     if (/^\[/.test(trimmed)) {
-      inAssistwen = trimmed === '[mcp_servers.assistwen]';
+      inAssistwen = /^\[\s*mcp_servers\.assistwen(?:\.[^\]\s]+)?\s*\](?:\s*#.*)?$/.test(trimmed);
       if (inAssistwen) continue;
     } else if (inAssistwen) {
       continue;
@@ -432,10 +423,11 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
   const validUrl = validateMcpUrl(mcpUrl);
   const filePath = resolveClientPath(id, options);
   const existing = fs.existsSync(filePath) ? (assertNoSymlink(filePath), fs.readFileSync(filePath, 'utf8')) : '';
+  const isTomlClient = id === 'codex' || id === 'chatgpt' || id === 'grok';
   const content =
     id === 'goose'
       ? mergeGooseYaml(existing, validUrl, false)
-      : id === 'codex'
+      : isTomlClient
         ? mergeCodexToml(existing, validUrl, false)
         : mergeJsonConfig(existing, id, validUrl, false);
 
@@ -454,10 +446,11 @@ export function uninstallClient(client: string, options: ClientOptions = {}): Un
   }
   assertNoSymlink(filePath);
   const existing = fs.readFileSync(filePath, 'utf8');
+  const isTomlClient = id === 'codex' || id === 'chatgpt' || id === 'grok';
   const content =
     id === 'goose'
       ? mergeGooseYaml(existing, '', true)
-      : id === 'codex'
+      : isTomlClient
         ? mergeCodexToml(existing, '', true)
         : mergeJsonConfig(existing, id, '', true);
 
@@ -518,5 +511,14 @@ if (isMain) {
       ? uninstallClient(c, { ...(opts.configPath ? { configPath: opts.configPath } : {}), dryRun: opts.dryRun })
       : connectClient(c, opts.url, { ...(opts.configPath ? { configPath: opts.configPath } : {}), dryRun: opts.dryRun }),
   );
-  process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+  const sanitized = results.map((r) => ({
+    ok: r.ok,
+    dryRun: r.dryRun,
+    client: r.client,
+    path: r.path,
+    ...('mcpUrl' in r ? { mcpUrl: r.mcpUrl } : {}),
+    ...('changed' in r ? { changed: r.changed } : {}),
+    ...(r.backupPath !== undefined ? { backupPath: r.backupPath } : {}),
+  }));
+  process.stdout.write(`${JSON.stringify(sanitized, null, 2)}\n`);
 }

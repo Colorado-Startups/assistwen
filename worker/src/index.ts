@@ -34,12 +34,16 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, origin: string): Promise<boolean> {
+type AuthResult = { readonly authorized: true; readonly scope: string } | { readonly authorized: false };
+
+async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, origin: string): Promise<AuthResult> {
   const authHeader = request.headers.get('authorization');
-  if (verifyBearerHeader(authHeader, env.MCP_BEARER_TOKEN)) return true;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  if (verifyBearerHeader(authHeader, env.MCP_BEARER_TOKEN)) {
+    return { authorized: true, scope: 'assistwen:read assistwen:propose' };
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return { authorized: false };
   const presented = authHeader.slice('Bearer '.length).trim();
-  if (!presented) return false;
+  if (!presented) return { authorized: false };
   const check = await stub.fetch(
     new Request(`${origin}/internal/oauth/verify`, {
       method: 'POST',
@@ -47,9 +51,20 @@ async function isAuthorizedRequest(request: Request, env: Env, stub: SpireStub, 
       body: JSON.stringify({ token: presented }),
     }),
   );
-  if (!check.ok) return false;
-  const data = (await check.json()) as { valid?: boolean };
-  return Boolean(data.valid);
+  if (!check.ok) return { authorized: false };
+  const data = (await check.json()) as { valid?: boolean; scope?: string };
+  if (!data.valid) return { authorized: false };
+  return {
+    authorized: true,
+    scope: typeof data.scope === 'string' && data.scope.trim() ? data.scope : 'assistwen:read',
+  };
+}
+
+function forwardWithScope(request: Request, scope: string): Request {
+  const headers = new Headers(request.headers);
+  headers.delete('x-assistwen-scope');
+  headers.set('x-assistwen-scope', scope);
+  return new Request(request, { headers });
 }
 
 export default {
@@ -123,7 +138,8 @@ export default {
       if (request.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
       }
-      if (!(await isAuthorizedRequest(request, env, stub, u.origin))) {
+      const auth = await isAuthorizedRequest(request, env, stub, u.origin);
+      if (!auth.authorized) {
         return new Response(JSON.stringify({ error: 'Bearer token required for /mcp' }), {
           status: 401,
           headers: {
@@ -132,14 +148,15 @@ export default {
           },
         });
       }
-      return stub.fetch(request);
+      return stub.fetch(forwardWithScope(request, auth.scope));
     }
 
     if (u.pathname.startsWith('/api/')) {
-      if (!(await isAuthorizedRequest(request, env, stub, u.origin))) {
+      const auth = await isAuthorizedRequest(request, env, stub, u.origin);
+      if (!auth.authorized) {
         return json({ error: 'Unauthorized' }, 401);
       }
-      return stub.fetch(request);
+      return stub.fetch(forwardWithScope(request, auth.scope));
     }
 
     if (env.ASSETS) {

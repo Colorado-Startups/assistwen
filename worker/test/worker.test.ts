@@ -253,7 +253,14 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   );
   assert.equal(badRedirectAuth.status, 400);
 
-  // GET /authorize renders strict-CSP HTML consent form with escaped client name and zero inline script
+  const badScopeGetAuth = await worker.fetch(
+    new Request(`https://spire.example.com/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_challenge=${challenge}&code_challenge_method=S256&scope=${encodeURIComponent('assistwen:admin')}`),
+    env,
+  );
+  assert.equal(badScopeGetAuth.status, 400);
+  assert.equal(((await badScopeGetAuth.json()) as { error: string }).error, 'invalid_scope');
+
+  // GET /authorize renders strict-CSP HTML consent form with form-action 'self' <redirectOrigin>, escaped client name, and zero inline script
   const getAuth = await worker.fetch(
     new Request(`https://spire.example.com/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_challenge=${challenge}&code_challenge_method=S256&state=st_browser&scope=${encodeURIComponent('assistwen:read')}`),
     env,
@@ -262,12 +269,23 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   assert.match(getAuth.headers.get('content-type') ?? '', /^text\/html/);
   const csp = getAuth.headers.get('content-security-policy') ?? '';
   assert.match(csp, /default-src 'none'/);
-  assert.match(csp, /form-action 'self'/);
+  assert.match(csp, /form-action 'self' http:\/\/127\.0\.0\.1:4555(?:;|$)/);
   const html = await getAuth.text();
   assert.match(html, /<form method="POST" action="\/authorize">/);
   assert.match(html, /name="owner_token"/);
   assert.match(html, /Antigravity &lt;Test&gt;/);
   assert.doesNotMatch(html, /<script|\u2014| \u2013 /i);
+
+  const badScopePostAuth = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ clientId, redirectUri: 'http://127.0.0.1:4555/callback', codeChallenge: challenge, scope: 'assistwen:read unknown:write' }),
+    }),
+    env,
+  );
+  assert.equal(badScopePostAuth.status, 400);
+  assert.equal(((await badScopePostAuth.json()) as { error: string }).error, 'invalid_scope');
 
   // POST /authorize form submit rejects bad owner_token and 302-redirects with code+state on match
   const badFormAuth = await worker.fetch(
@@ -297,6 +315,7 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
         code_challenge: challenge,
         code_challenge_method: 'S256',
         state: 'st_browser',
+        scope: 'assistwen:read',
         owner_token: env.MCP_BEARER_TOKEN,
       }).toString(),
     }),
@@ -337,7 +356,7 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   const { code } = (await authRes.json()) as { code: string };
   assert.match(code, /^asto_/);
 
-  // Verify browser form code exchanges cleanly at /token
+  // Verify browser form code exchanges cleanly at /token with read-only scope and enforces OAuth scopes
   const formTokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {
       method: 'POST',
@@ -353,7 +372,70 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
     env,
   );
   assert.equal(formTokenRes.status, 200);
-  assert.match(((await formTokenRes.json()) as { access_token: string }).access_token, /^ast_/);
+  const formTokenPayload = (await formTokenRes.json()) as { access_token: string; scope: string };
+  assert.match(formTokenPayload.access_token, /^ast_/);
+  assert.equal(formTokenPayload.scope, 'assistwen:read');
+
+  const readOnlySearch = (await (await worker.fetch(
+    new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${formTokenPayload.access_token}`,
+        'content-type': 'application/json',
+        'x-assistwen-scope': 'assistwen:propose',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 201, method: 'tools/call', params: { name: 'search_messages', arguments: { query: 'budget' } } }),
+    }),
+    env,
+  )).json()) as { result?: { content: Array<{ text: string }> }; error?: unknown };
+  assert.equal(readOnlySearch.error, undefined);
+  assert.equal((JSON.parse(readOnlySearch.result!.content[0]!.text) as unknown[]).length, 1);
+
+  const readOnlyAliasSearch = (await (await worker.fetch(
+    new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${formTokenPayload.access_token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 202, method: 'tools/call', params: { name: 'search', arguments: { query: 'budget' } } }),
+    }),
+    env,
+  )).json()) as { result?: { content: Array<{ text: string }> }; error?: unknown };
+  assert.equal(readOnlyAliasSearch.error, undefined);
+  assert.equal((JSON.parse(readOnlyAliasSearch.result!.content[0]!.text) as { results: unknown[] }).results.length, 1);
+
+  const readOnlyPropose = (await (await worker.fetch(
+    new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${formTokenPayload.access_token}`,
+        'content-type': 'application/json',
+        'x-assistwen-scope': 'assistwen:propose',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 203,
+        method: 'tools/call',
+        params: { name: 'propose_reply', arguments: { toAddr: 'finance@example.org', subject: 'Re: Budget', bodyText: 'Blocked.' } },
+      }),
+    }),
+    env,
+  )).json()) as { error?: { code: number; message: string } };
+  assert.equal(readOnlyPropose.error?.code, -32003);
+  assert.match(readOnlyPropose.error?.message ?? '', /assistwen:propose/);
+
+  const readOnlyTriage = await worker.fetch(
+    new Request('https://spire.example.com/api/triage', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${formTokenPayload.access_token}`,
+        'content-type': 'application/json',
+        'x-assistwen-scope': 'assistwen:propose',
+      },
+      body: JSON.stringify({ kind: 'reply', title: 'Should Fail', payloadText: 'Blocked.' }),
+    }),
+    env,
+  );
+  assert.equal(readOnlyTriage.status, 403);
+  assert.equal(((await readOnlyTriage.json()) as { error: string }).error, 'insufficient_scope');
 
   const tokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {

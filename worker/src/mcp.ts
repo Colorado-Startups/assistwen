@@ -400,11 +400,17 @@ registerTool('list_approvals', {
   ),
 );
 
+const DEFAULT_ALLOWED_SCOPES: ReadonlySet<string> = new Set(['assistwen:read', 'assistwen:propose']);
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, unknown> | null> {
+async function dispatchSingle(
+  sql: Sql,
+  rpc: unknown,
+  scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+): Promise<Record<string, unknown> | null> {
   const id = isPlainObject(rpc) ? (rpc['id'] ?? null) : null;
   if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
     return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
@@ -440,6 +446,13 @@ async function dispatchSingle(sql: Sql, rpc: unknown): Promise<Record<string, un
     if (!entry) {
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
     }
+    if (!entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:propose')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:propose required' },
+      };
+    }
     try {
       const result = await entry.handler(sql, rawArgs);
       return {
@@ -472,7 +485,11 @@ function jsonResp(data: unknown, status = 200): Response {
 }
 
 /** Handles Streamable HTTP POST /mcp with MCP 2025-03-26 single and batch dispatch. */
-export async function handleMcpRequest(sql: Sql, request: Request): Promise<Response> {
+export async function handleMcpRequest(
+  sql: Sql,
+  request: Request,
+  scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { allow: 'POST, OPTIONS' } });
   }
@@ -489,11 +506,11 @@ export async function handleMcpRequest(sql: Sql, request: Request): Promise<Resp
     if (body.length === 0) {
       return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
     }
-    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item)));
+    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item, scopes)));
     const out = items.filter((r): r is Record<string, unknown> => r !== null);
     return out.length > 0 ? jsonResp(out, 200) : new Response(null, { status: 202 });
   }
-  const single = await dispatchSingle(sql, body);
+  const single = await dispatchSingle(sql, body, scopes);
   if (single === null) return new Response(null, { status: 202 });
   return jsonResp(single, 200);
 }

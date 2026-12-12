@@ -21,6 +21,26 @@ import {
 
 const MAX_DCR_CLIENTS = 32;
 const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
+const ALLOWED_OAUTH_SCOPES = new Set(['assistwen:read', 'assistwen:propose']);
+const DEFAULT_OAUTH_SCOPE = 'assistwen:read assistwen:propose';
+
+function parseValidatedScope(rawScope: string | undefined): string | null {
+  if (rawScope === undefined || rawScope.trim() === '') return DEFAULT_OAUTH_SCOPE;
+  const parts = rawScope.trim().split(/\s+/);
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!ALLOWED_OAUTH_SCOPES.has(part)) return null;
+    seen.add(part);
+  }
+  return Array.from(seen).join(' ');
+}
+
+function parseScopeSet(header: string | null): Set<string> {
+  if (header === null || header.trim() === '') {
+    return new Set(ALLOWED_OAUTH_SCOPES);
+  }
+  return new Set(header.trim().split(/\s+/).filter(Boolean));
+}
 
 export interface DurableContextLike {
   readonly storage: DurableStorage;
@@ -66,6 +86,7 @@ function renderAuthorizeHtml(params: {
   readonly state: string;
   readonly scope: string;
 }): Response {
+  const redirectOrigin = new URL(params.redirectUri).origin;
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -98,7 +119,7 @@ function renderAuthorizeHtml(params: {
     status: 200,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      'content-security-policy': `default-src 'none'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'; base-uri 'none'`,
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
@@ -188,16 +209,16 @@ export class AssistwenSpire {
     return token;
   }
 
-  verifyAccessToken(token: string): boolean {
+  verifyAccessToken(token: string): { readonly valid: true; readonly scope: string } | { readonly valid: false } {
     const key = `oauth_token:${token}`;
     const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
-    if (!row) return false;
-    const parsed = JSON.parse(row.value) as { expiresAtMs?: number };
+    if (!row) return { valid: false };
+    const parsed = JSON.parse(row.value) as { scope?: string; expiresAtMs?: number };
     if (!parsed.expiresAtMs || Date.now() > parsed.expiresAtMs) {
       this.sql.run('DELETE FROM meta WHERE key = ?', key);
-      return false;
+      return { valid: false };
     }
-    return true;
+    return { valid: true, scope: parsed.scope?.trim() || DEFAULT_OAUTH_SCOPE };
   }
 
   private applySyncBatch(payload: Record<string, unknown>): {
@@ -330,7 +351,8 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/mcp') {
-      return handleMcpRequest(this.sql, request);
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      return handleMcpRequest(this.sql, request, scopes);
     }
 
     if (u.pathname === '/register' && request.method === 'POST') {
@@ -355,7 +377,7 @@ export class AssistwenSpire {
       const codeChallengeMethod = u.searchParams.get('code_challenge_method') ?? 'S256';
       const responseType = u.searchParams.get('response_type');
       const state = u.searchParams.get('state') ?? '';
-      const scope = u.searchParams.get('scope')?.trim() || 'assistwen:read assistwen:propose';
+      const rawScope = u.searchParams.get('scope') ?? undefined;
 
       const registered = clientId ? this.getDcrClient(clientId) : null;
       if (
@@ -367,6 +389,11 @@ export class AssistwenSpire {
         (responseType !== null && responseType !== 'code')
       ) {
         return json({ error: 'invalid_request' }, 400);
+      }
+
+      const scope = parseValidatedScope(rawScope);
+      if (!scope) {
+        return json({ error: 'invalid_scope' }, 400);
       }
 
       return renderAuthorizeHtml({
@@ -431,6 +458,10 @@ export class AssistwenSpire {
       ) {
         return json({ error: 'invalid_request' }, 400);
       }
+      const validatedScope = parseValidatedScope(scope);
+      if (!validatedScope) {
+        return json({ error: 'invalid_scope' }, 400);
+      }
       const rand = new Uint8Array(18);
       crypto.getRandomValues(rand);
       const code = 'asto_' + Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -439,7 +470,7 @@ export class AssistwenSpire {
         clientId: registered.clientId,
         redirectUri,
         codeChallenge,
-        scope: scope?.trim() || 'assistwen:read assistwen:propose',
+        scope: validatedScope,
         expiresAtMs: Date.now() + 300_000,
       });
       const redirect = new URL(redirectUri);
@@ -511,7 +542,9 @@ export class AssistwenSpire {
 
     if (u.pathname === '/internal/oauth/verify' && request.method === 'POST') {
       const { token } = (await request.json()) as { token?: string };
-      return json({ valid: typeof token === 'string' && this.verifyAccessToken(token) });
+      if (typeof token !== 'string') return json({ valid: false });
+      const result = this.verifyAccessToken(token);
+      return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
     }
 
     if (u.pathname === '/link/sync' && request.method === 'POST') {
@@ -595,6 +628,10 @@ export class AssistwenSpire {
     }
 
     if (u.pathname === '/api/triage' && request.method === 'POST') {
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      if (!scopes.has('assistwen:propose')) {
+        return json({ error: 'insufficient_scope' }, 403);
+      }
       let body: unknown;
       try {
         body = await request.json();
