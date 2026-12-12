@@ -73,8 +73,8 @@ test('initBuyerVault scaffolds all 7 buyer vault files safely and respects dryRu
     // Bump workflow pins actions/checkout by 40-hex commit SHA and uses dynamic default branch + safe push
     const bumpYml = fs.readFileSync(path.join(vaultDir, '.github/workflows/bump.yml'), 'utf8');
     assert.match(bumpYml, /uses:\s*actions\/checkout@[0-9a-f]{40}/);
-    assert.match(bumpYml, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
-    assert.match(bumpYml, /DEFAULT_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
+    assert.match(bumpYml, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\|\|\s*github\.ref_name\s*\}\}/);
+    assert.match(bumpYml, /DEFAULT_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\|\|\s*github\.ref_name\s*\}\}/);
     assert.match(bumpYml, /--base "\$\{DEFAULT_BRANCH\}"/);
     assert.match(bumpYml, /gh pr list --head "\$\{BRANCH\}" --state open --json number --jq 'length'/);
     assert.match(bumpYml, /git ls-remote origin "refs\/heads\/\$\{BRANCH\}"/);
