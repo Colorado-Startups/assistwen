@@ -1,0 +1,9 @@
+# Local SQLite databases and WAL/SHM journals
+*.db
+*.db-wal
+*.db-shm
+
+# Private runtime state, secrets, and OAuth tokens
+local/
+.env*
+tokens/

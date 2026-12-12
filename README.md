@@ -23,7 +23,8 @@ flowchart LR
 | Path | Role | Details |
 |---|---|---|
 | `src/` | Core store, classifier, Apple bridge, stdio MCP server | [`src/store/`](src/store/schema.sql), [`src/classify/`](src/classify/sender.ts), [`src/mcp/`](src/mcp/server.ts) |
-| `bin/` | CLI entrypoints for sync and stdio MCP | [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
+| `bin/` | CLI entrypoints for setup, sync, and stdio MCP | [`bin/assistwen-setup.ts`](bin/assistwen-setup.ts), [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
+| `templates/buyer-vault/` | Zero-mail GitHub Vault starter (`product.lock`, `bump.yml`, `rules.json`) | [`templates/buyer-vault/README.md`](templates/buyer-vault/README.md) |
 | `worker/` | `$0` Cloudflare Worker, `AssistwenSpire` SQLite DO, Streamable HTTP `/mcp` | [`worker/src/index.ts`](worker/src/index.ts), [`worker/src/do.ts`](worker/src/do.ts), [`worker/src/mcp.ts`](worker/src/mcp.ts) |
 | `game/public/` | Sunlit Mirror Spire v2 web HUD (`<15 KB` startup JS), Chrono Grid, GLB viewer | [`game/public/index.html`](game/public/index.html), [`game/public/app.js`](game/public/app.js), [`game/public/chrono.js`](game/public/chrono.js) |
 | `plugin/` | Portable AI Desktop App skill bundle for 8 allowed clients | [`plugin/README.md`](plugin/README.md), [`plugin/plugin.json`](plugin/plugin.json) |
@@ -44,11 +45,40 @@ flowchart LR
 | **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-pro` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
-## Quickstart
+## $0 Free Linux & macOS OSS Quickstart
+
+Self-host Assistwen on Linux (`bash`/`zsh`) or macOS for `$0` using your own private GitHub Vault, Cloudflare Free Tier Worker + SQLite Durable Object, and any supported AI Desktop App over `/mcp`.
+
+```mermaid
+flowchart LR
+  CLI["1. assistwen-setup<br/>Scaffolds Zero-Mail Vault"] --> GH["2. Private GitHub Vault<br/>product.lock + bump.yml + rules.json"]
+  GH --> CF["3. wrangler deploy<br/>$0 Cloudflare Worker + SQLite DO"]
+  CF --> AI["4. assistwen-connect<br/>OAuth 2.1 /mcp to AI Desktop"]
+```
 
 ```bash
-npm ci
+# 1. Install dependencies and build the CLI binaries
+npm ci --ignore-scripts
+npm run build
+
+# 2. Scaffold your zero-mail buyer GitHub Vault (preview first with --dry-run)
+node dist/bin/assistwen-setup.js --vault-dir ~/assistwen-vault --worker-url https://assistwen-spire.example.workers.dev
+
+# 3. Deploy your $0 Cloudflare Worker + SQLite Durable Object
+cp worker/wrangler.example.jsonc worker/wrangler.jsonc
+npx wrangler secret put LINK_HMAC_SECRET --config worker/wrangler.jsonc
+npx wrangler deploy --config worker/wrangler.jsonc
+
+# 4. Connect your AI Desktop App over Remote /mcp
+node dist/tools/connect-ai.js --client all --url https://assistwen-spire.example.workers.dev
+```
+
+## Developer Verification
+
+```bash
+npm ci --ignore-scripts
 npm run typecheck
+npm run build
 npm test
 node tools/check-dashes.ts
 ```
