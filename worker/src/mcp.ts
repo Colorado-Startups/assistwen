@@ -446,6 +446,13 @@ async function dispatchSingle(
     if (!entry) {
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${params['name']}` } };
     }
+    if (entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:read')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32003, message: 'Insufficient OAuth scope: assistwen:read required' },
+      };
+    }
     if (!entry.spec.annotations.readOnlyHint && !scopes.has('assistwen:propose')) {
       return {
         jsonrpc: '2.0',

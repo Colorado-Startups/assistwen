@@ -218,7 +218,7 @@ export class AssistwenSpire {
       this.sql.run('DELETE FROM meta WHERE key = ?', key);
       return { valid: false };
     }
-    return { valid: true, scope: parsed.scope?.trim() || DEFAULT_OAUTH_SCOPE };
+    return { valid: true, scope: parsed.scope?.trim() || 'assistwen:read' };
   }
 
   private applySyncBatch(payload: Record<string, unknown>): {
@@ -581,6 +581,13 @@ export class AssistwenSpire {
       const typedState = body.state as 'sealed' | 'recalled' | 'released' | 'cancelled';
       const ok = decideApproval(this.sql, body.id, body.digestSha256, typedState);
       return json({ ok, id: body.id, state: typedState }, ok ? 200 : 409);
+    }
+
+    if (u.pathname.startsWith('/api/') && request.method === 'GET') {
+      const scopes = parseScopeSet(request.headers.get('x-assistwen-scope'));
+      if (!scopes.has('assistwen:read')) {
+        return json({ error: 'insufficient_scope' }, 403);
+      }
     }
 
     if (u.pathname === '/api/spire' && request.method === 'GET') {

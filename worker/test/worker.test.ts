@@ -437,6 +437,74 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
   assert.equal(readOnlyTriage.status, 403);
   assert.equal(((await readOnlyTriage.json()) as { error: string }).error, 'insufficient_scope');
 
+  // Verify assistwen:propose-only token is rejected on read-only MCP tools and GET /api/spire
+  const proposeAuth = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        clientId,
+        redirectUri: 'http://127.0.0.1:4555/callback',
+        codeChallenge: challenge,
+        state: 'st_propose_only',
+        scope: 'assistwen:propose',
+      }),
+    }),
+    env,
+  );
+  assert.equal(proposeAuth.status, 200);
+  const { code: proposeCode } = (await proposeAuth.json()) as { code: string };
+  const proposeTokenRes = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: proposeCode,
+        client_id: clientId,
+        redirect_uri: 'http://127.0.0.1:4555/callback',
+        code_verifier: verifier,
+      }).toString(),
+    }),
+    env,
+  );
+  assert.equal(proposeTokenRes.status, 200);
+  const proposeTokenPayload = (await proposeTokenRes.json()) as { access_token: string; scope: string };
+  assert.equal(proposeTokenPayload.scope, 'assistwen:propose');
+
+  for (const readTool of ['search_messages', 'search']) {
+    const blockedRead = (await (await worker.fetch(
+      new Request('https://spire.example.com/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${proposeTokenPayload.access_token}`,
+          'content-type': 'application/json',
+          'x-assistwen-scope': 'assistwen:read',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 204, method: 'tools/call', params: { name: readTool, arguments: { query: 'budget' } } }),
+      }),
+      env,
+    )).json()) as { error?: { code: number; message: string } };
+    assert.equal(blockedRead.error?.code, -32003);
+    assert.match(blockedRead.error?.message ?? '', /assistwen:read/);
+  }
+
+  const blockedSpireApi = await worker.fetch(
+    new Request('https://spire.example.com/api/spire', {
+      headers: {
+        authorization: `Bearer ${proposeTokenPayload.access_token}`,
+        'x-assistwen-scope': 'assistwen:read',
+      },
+    }),
+    env,
+  );
+  assert.equal(blockedSpireApi.status, 403);
+  assert.equal(((await blockedSpireApi.json()) as { error: string }).error, 'insufficient_scope');
+
   const tokenRes = await worker.fetch(
     new Request('https://spire.example.com/token', {
       method: 'POST',
