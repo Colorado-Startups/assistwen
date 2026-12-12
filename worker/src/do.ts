@@ -950,16 +950,16 @@ export class AssistwenSpire {
     try {
       if (isJsonBody) {
         const obj = JSON.parse(raw) as Record<string, unknown>;
-        const out: Record<string, string | undefined> = {};
+        const out = Object.create(null) as Record<string, string | undefined>;
         for (const [k, v] of Object.entries(obj)) {
           out[k] = typeof v === 'string' ? v : undefined;
         }
         return { fields: out, isJsonBody: true };
       }
       const params = new URLSearchParams(raw);
-      const out: Record<string, string | undefined> = {};
+      const out = Object.create(null) as Record<string, string | undefined>;
       for (const [k, v] of params.entries()) {
-        out[k] = v;
+        if (!Object.hasOwn(out, k)) out[k] = v;
       }
       return { fields: out, isJsonBody: false };
     } catch {
