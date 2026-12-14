@@ -1,6 +1,6 @@
 fn main() {
-    let attributes = tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&[
+    let attributes =
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "secret_has",
             "secret_set",
             "secret_delete",
@@ -23,7 +23,6 @@ fn main() {
             "save_download",
             "state_load",
             "state_save",
-        ]),
-    );
+        ]));
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }

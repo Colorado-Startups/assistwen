@@ -58,12 +58,12 @@
         <h2>Cloudflare Workers &amp; D1</h2>
         <span class="pill" id="cfStatus">Not connected</span>
       </div>
-      <p class="meta">Connect via PKCE loopback OAuth or store <code>cf-api-token</code> above. Deploys always pause for digest approval.</p>
+      <p class="meta">Connect via PKCE loopback OAuth or store <code>cf-api-token</code> above. Disconnect clears both OAuth and any saved <code>cf-api-token</code>. Deploys always pause for digest approval.</p>
       <div class="field-row">
         <input id="cfClientId" type="text" placeholder="Cloudflare OAuth Client ID" autocomplete="off" aria-label="Cloudflare OAuth Client ID">
         <button type="button" class="btn-primary" id="cfConnectBtn">Connect OAuth</button>
         <button type="button" class="btn-secondary" id="cfAccountsBtn">List Accounts</button>
-        <button type="button" class="btn-ghost" id="cfDisconnectBtn">Disconnect</button>
+        <button type="button" class="btn-ghost" id="cfDisconnectBtn">Disconnect &amp; Clear Token</button>
       </div>
       <pre class="code-box hidden" id="cfOutput"></pre>
     </section>

@@ -93,7 +93,8 @@
     const clientId = $("cfClientId").value.trim();
     try {
       await invoke("cf_connect", { clientId });
-      $("cfStatus").textContent = "Connected";
+      $("cfStatus").textContent = "Connected (OAuth)";
+      setStatus("Connected Cloudflare OAuth");
     } catch (err) {
       setStatus(String(err));
     }
@@ -116,8 +117,13 @@
       await invoke("cf_disconnect");
       $("cfStatus").textContent = "Disconnected";
       $("cfOutput").classList.add("hidden");
+      setStatus("Disconnected Cloudflare OAuth and cleared cf-api-token");
+      await refreshSecrets();
     } catch (err) {
+      $("cfStatus").textContent = "Disconnected locally";
+      $("cfOutput").classList.add("hidden");
       setStatus(String(err));
+      await refreshSecrets();
     }
   });
 
