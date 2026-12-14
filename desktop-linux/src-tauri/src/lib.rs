@@ -207,7 +207,11 @@ impl DesktopState {
             return None;
         };
         let remaining = stored.expires_at_unix.saturating_sub(now_unix_secs());
-        if remaining == 0 {
+        let has_refresh = stored
+            .refresh_secret
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty());
+        if remaining == 0 && !(key == CF_TOKEN_KEY && has_refresh) {
             let _ = self.provider_store.delete(SERVICE_ID, key);
             return None;
         }
@@ -483,7 +487,12 @@ async fn disconnect_cloudflare(
     };
 
     let revoke_res = if let Some(tok) = token {
-        if let Some(revoke_secret) = tok.refresh_token().or_else(|| tok.bearer()) {
+        if let Some(revoke_secret) = tok
+            .refresh_token()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .or_else(|| tok.bearer())
+        {
             match client_id
                 .as_deref()
                 .map(str::trim)
@@ -1563,6 +1572,86 @@ mod tests {
                     .unwrap()
             );
             assert!(after_restart.cf_bearer().is_err());
+        });
+    }
+
+    #[test]
+    fn expired_persisted_cf_refresh_token_survives_restart_for_revocation_only() {
+        run_async(async {
+            let store = Arc::new(MemoryStore::new());
+            let expired_cf = serde_json::to_string(&StoredToken {
+                secret: String::from("expired-access"),
+                refresh_secret: Some(String::from("cf-refresh-expired")),
+                expires_at_unix: now_unix_secs().saturating_sub(60),
+                client_id: Some(String::from("desktop-client-expired")),
+            })
+            .unwrap();
+            let expired_gh = serde_json::to_string(&StoredToken {
+                secret: String::from("expired-gh-access"),
+                refresh_secret: Some(String::from("gh-refresh-expired")),
+                expires_at_unix: now_unix_secs().saturating_sub(60),
+                client_id: None,
+            })
+            .unwrap();
+            store.set(SERVICE_ID, CF_TOKEN_KEY, &expired_cf).unwrap();
+            store.set(SERVICE_ID, GH_TOKEN_KEY, &expired_gh).unwrap();
+
+            let restarted = DesktopState::with_shared_store(store.clone()).unwrap();
+
+            // Access token is expired so API calls fail, while refresh token + client_id remain for revocation.
+            assert!(restarted.cf_bearer().is_err());
+            assert!(store.get(SERVICE_ID, CF_TOKEN_KEY).unwrap().is_some());
+            {
+                let cf_guard = restarted.cf_token.lock().unwrap();
+                let tok = cf_guard
+                    .as_ref()
+                    .expect("expired CF session with refresh token should restore");
+                assert!(tok.bearer().is_none());
+                assert_eq!(tok.refresh_token(), Some("cf-refresh-expired"));
+            }
+            assert_eq!(
+                restarted.cf_client_id.lock().unwrap().as_deref(),
+                Some("desktop-client-expired")
+            );
+
+            // Expired GitHub tokens are still cleared on startup.
+            assert!(restarted.gh_bearer().is_err());
+            assert!(store.get(SERVICE_ID, GH_TOKEN_KEY).unwrap().is_none());
+
+            let (revoke_base, revoke_srv) = spawn_mock_http(vec![("200 OK", "{}")]).await;
+            disconnect_cloudflare(&restarted, Some(&format!("{revoke_base}/revoke")))
+                .await
+                .unwrap();
+
+            let requests = revoke_srv.await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].contains("token=cf-refresh-expired"));
+            assert!(requests[0].contains("client_id=desktop-client-expired"));
+            assert!(store.get(SERVICE_ID, CF_TOKEN_KEY).unwrap().is_none());
+            assert!(restarted.cf_token.lock().unwrap().is_none());
+            assert!(restarted.cf_client_id.lock().unwrap().is_none());
+
+            // Expired Cloudflare records without a refresh token are still deleted at startup.
+            let no_refresh_store = Arc::new(MemoryStore::new());
+            let expired_cf_no_refresh = serde_json::to_string(&StoredToken {
+                secret: String::from("expired-access-only"),
+                refresh_secret: None,
+                expires_at_unix: now_unix_secs().saturating_sub(60),
+                client_id: Some(String::from("desktop-client-no-refresh")),
+            })
+            .unwrap();
+            no_refresh_store
+                .set(SERVICE_ID, CF_TOKEN_KEY, &expired_cf_no_refresh)
+                .unwrap();
+            let clean_state = DesktopState::with_shared_store(no_refresh_store.clone()).unwrap();
+            assert!(clean_state.cf_bearer().is_err());
+            assert!(clean_state.cf_token.lock().unwrap().is_none());
+            assert!(
+                no_refresh_store
+                    .get(SERVICE_ID, CF_TOKEN_KEY)
+                    .unwrap()
+                    .is_none()
+            );
         });
     }
 
