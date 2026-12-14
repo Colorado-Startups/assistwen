@@ -11,3 +11,7 @@ local/
 **/.claude/settings.local.json
 **/.claude/worktrees/
 __pycache__/
+!desktop-linux/dist/
+desktop-linux/src-tauri/target/
+desktop-linux/src-tauri/permissions/
+desktop-linux/src-tauri/gen/

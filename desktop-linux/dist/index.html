@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Assistwen | Linux Desktop</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-lockup">
+      <span class="prism-dot" aria-hidden="true"></span>
+      <strong>Assistwen</strong>
+      <span class="badge">Linux Desktop (Apache-2.0)</span>
+    </div>
+    <span class="sub" id="statusLine">Ready</span>
+  </header>
+
+  <main class="shell">
+    <section class="panel-box" aria-label="OS Keyring Vault">
+      <div class="pane-head">
+        <h1>OS Keyring Secret Allowlist</h1>
+        <span class="pill" id="keyringSummary">Checking...</span>
+      </div>
+      <p class="meta">Secrets are stored in Linux Secret Service via <code>character-kit-core</code> allowlists and never returned to the webview.</p>
+      <div class="field-row">
+        <select id="secretKey" aria-label="Secret slot">
+          <option value="link-hmac-secret">link-hmac-secret</option>
+          <option value="cf-api-token">cf-api-token</option>
+          <option value="oauth-client-secret">oauth-client-secret</option>
+          <option value="imap-app-password">imap-app-password</option>
+        </select>
+        <input id="secretVal" type="password" placeholder="Enter secret value" autocomplete="off" aria-label="Secret value">
+        <button type="button" class="btn-primary" id="secretSaveBtn">Save</button>
+        <button type="button" class="btn-ghost" id="secretDeleteBtn">Delete</button>
+      </div>
+      <div class="status-grid" id="secretGrid"></div>
+    </section>
+
+    <section class="panel-box" aria-label="GitHub Vault Setup">
+      <div class="pane-head">
+        <h2>GitHub Private Vault (Device Flow)</h2>
+        <span class="pill" id="ghStatus">Signed out</span>
+      </div>
+      <p class="meta">Authenticate with a fine-grained GitHub App (<code>Iv...</code>) using RFC 8628 Device Flow.</p>
+      <div class="field-row">
+        <input id="ghClientId" type="text" placeholder="GitHub App Client ID (Iv...)" autocomplete="off" aria-label="GitHub App Client ID">
+        <button type="button" class="btn-primary" id="ghStartBtn">Start Sign-In</button>
+        <button type="button" class="btn-secondary" id="ghPollBtn">Poll</button>
+        <button type="button" class="btn-ghost" id="ghDisconnectBtn">Disconnect</button>
+      </div>
+      <pre class="code-box hidden" id="ghPrompt"></pre>
+    </section>
+
+    <section class="panel-box" aria-label="Cloudflare Edge">
+      <div class="pane-head">
+        <h2>Cloudflare Workers &amp; D1</h2>
+        <span class="pill" id="cfStatus">Not connected</span>
+      </div>
+      <p class="meta">Connect via PKCE loopback OAuth or store <code>cf-api-token</code> above. Disconnect clears both OAuth and any saved <code>cf-api-token</code>. Deploys always pause for digest approval.</p>
+      <div class="field-row">
+        <input id="cfClientId" type="text" placeholder="Cloudflare OAuth Client ID" autocomplete="off" aria-label="Cloudflare OAuth Client ID">
+        <button type="button" class="btn-primary" id="cfConnectBtn">Connect OAuth</button>
+        <button type="button" class="btn-secondary" id="cfAccountsBtn">List Accounts</button>
+        <button type="button" class="btn-ghost" id="cfDisconnectBtn">Disconnect &amp; Clear Token</button>
+      </div>
+      <pre class="code-box hidden" id="cfOutput"></pre>
+    </section>
+
+    <section class="panel-box" aria-label="Local State and Export">
+      <div class="pane-head">
+        <h2>Local State &amp; Safe Export</h2>
+        <button type="button" class="btn-secondary" id="exportStateBtn">Export JSON</button>
+      </div>
+      <p class="meta">Local state uses atomic <code>0600</code> writes and traversal-guarded filenames.</p>
+      <div class="field-row">
+        <input id="stateNote" type="text" placeholder="Workspace label or worker URL" autocomplete="off" aria-label="Workspace note">
+        <button type="button" class="btn-primary" id="saveStateBtn">Save State</button>
+        <button type="button" class="btn-ghost" id="loadStateBtn">Load State</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Approve Action | Assistwen</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="approve-shell">
+    <h1>Approve Native Action</h1>
+    <p class="meta">This isolated window holds only digest verification and confirmation commands.</p>
+    <div class="pill" id="digestPill">Digest: loading...</div>
+    <pre class="code-box" id="payloadBox">Loading approval payload...</pre>
+    <div class="action-bar">
+      <button type="button" class="btn-primary" id="approveBtn">Approve &amp; Continue</button>
+      <button type="button" class="btn-warn" id="denyBtn">Cancel</button>
+    </div>
+    <p class="meta" id="approveError"></p>
+  </main>
+
+  <script src="./approve.js"></script>
+</body>
+</html>

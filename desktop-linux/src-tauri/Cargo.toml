@@ -1,0 +1,31 @@
+[package]
+name = "assistwen-desktop"
+version = "1.1.0"
+description = "Free open-source Linux desktop shell for Assistwen by Colorado Startups."
+authors = ["Colorado Startups"]
+license = "Apache-2.0"
+repository = "https://github.com/Colorado-Startups/assistwen"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[lib]
+name = "assistwen_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+character-kit-core = { git = "https://github.com/Colorado-Startups/character-kit.git", tag = "v1.1.1" }
+keyring = "4.2.0"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "form"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+
+[dev-dependencies]
+url = "2"
