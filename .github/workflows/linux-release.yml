@@ -1,0 +1,55 @@
+name: linux-release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "desktop-linux/**"
+      - ".github/workflows/linux-release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test-linux-desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Tauri system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libgtk-3-dev
+
+      - name: Check active Rust toolchain
+        working-directory: desktop-linux
+        run: rustup show active-toolchain
+
+      - name: Run Rust unit tests
+        run: cargo test --locked --manifest-path desktop-linux/src-tauri/Cargo.toml
+
+  linux-build:
+    needs: test
+    uses: Colorado-Startups/character-kit/.github/workflows/linux-build.yml@49aae7774d55c1ba5b7961ec0d285d7503bcbec1 # v1.1.1
+    permissions:
+      contents: write
+    with:
+      app-dir: desktop-linux
+      tauri-cli: "2.13.0"
+      node-version: "26"
+      architectures: x64,arm64
+      artifact-prefix: assistwen-linux
+      attach-release: ${{ startsWith(github.ref, 'refs/tags/v') }}
