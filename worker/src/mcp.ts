@@ -2,6 +2,10 @@
 // Streamable HTTP /mcp JSON-RPC 2.0 handler over portable Sql storage.
 // Strictly read + propose-only: stages plain-text proposals in approval_queue, never sends or mutates mail.
 
+import {
+  DEFAULT_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from '@colorado-startups/character-kit/worker';
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
 import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest } from '../../src/attachments/scrolls.ts';
@@ -499,11 +503,16 @@ async function dispatchSingle(
   const method = rpc['method'];
   if (isNotification || method === 'notifications/initialized') return null;
   if (method === 'initialize') {
+    const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
+    const requestedVersion = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'] : '';
+    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+      ? requestedVersion
+      : DEFAULT_PROTOCOL_VERSION;
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2025-03-26',
+        protocolVersion: negotiatedVersion,
         serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
         capabilities: { tools: {} },
       },
@@ -525,7 +534,7 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
-/** Handles Streamable HTTP POST /mcp with MCP 2025-03-26 single and batch dispatch. */
+/** Handles Streamable HTTP POST /mcp with JSON-RPC 2.0 single and batch dispatch. */
 export async function handleMcpRequest(
   sql: Sql,
   request: Request,
