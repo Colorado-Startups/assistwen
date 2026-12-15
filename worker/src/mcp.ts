@@ -612,7 +612,7 @@ function resolveRequestProtocol(
           error: {
             code: -32020,
             message: 'HeaderMismatch',
-            data: { reason: '2026-07-28 requests require matching MCP-Protocol-Version header and _meta' },
+            data: { reason: `${LATEST_PROTOCOL_VERSION} requests require matching MCP-Protocol-Version header and _meta` },
           },
         },
       };
