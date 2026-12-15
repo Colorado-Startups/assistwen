@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import {
+  DEFAULT_PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+} from '@colorado-startups/character-kit/worker';
 import worker, { AssistwenSpire } from '../src/index.ts';
 import { signLinkPayload } from '../src/auth.ts';
 import type { DurableContextLike, WebSocketPairFactory } from '../src/do.ts';
@@ -567,6 +571,16 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
       }),
       env,
     );
+
+  const initDefault = (await (
+    await callMcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '1999-01-01' } })
+  ).json()) as { result: { protocolVersion: string } };
+  assert.equal(initDefault.result.protocolVersion, DEFAULT_PROTOCOL_VERSION);
+
+  const initNegotiated = (await (
+    await callMcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: LEGACY_PROTOCOL_VERSION } })
+  ).json()) as { result: { protocolVersion: string } };
+  assert.equal(initNegotiated.result.protocolVersion, LEGACY_PROTOCOL_VERSION);
 
   const listRes = (await (await callMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()) as {
     result: {
