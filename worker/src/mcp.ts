@@ -481,20 +481,52 @@ async function dispatchToolCall(
   }
   try {
     const result = await entry.handler(sql, rawArgs);
-    return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } };
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: useModernEnvelope
+        ? { resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+        : { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
+    };
   } catch {
     return {
       jsonrpc: '2.0',
       id,
-      result: { isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] },
+      result: useModernEnvelope
+        ? { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] }
+        : { isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] },
     };
   }
 }
+
+function resolveRequestProtocolVersion(request: Request, rpc: unknown): string {
+  const headerVersion = request.headers.get('mcp-protocol-version')?.trim() || '';
+  if (headerVersion && DUAL_SPEC_PROTOCOL_VERSIONS.includes(headerVersion)) {
+    return headerVersion;
+  }
+  if (isPlainObject(rpc) && isPlainObject(rpc['params'])) {
+    const meta = rpc['params']['_meta'];
+    if (isPlainObject(meta) && typeof meta['io.modelcontextprotocol/protocolVersion'] === 'string') {
+      const metaVer = meta['io.modelcontextprotocol/protocolVersion'].trim();
+      if (DUAL_SPEC_PROTOCOL_VERSIONS.includes(metaVer)) {
+        return metaVer;
+      }
+    }
+    const reqVer = rpc['params']['protocolVersion'];
+    if (rpc['method'] === 'initialize' && typeof reqVer === 'string' && DUAL_SPEC_PROTOCOL_VERSIONS.includes(reqVer)) {
+      return reqVer;
+    }
+  }
+  return DEFAULT_PROTOCOL_VERSION;
+}
+
+const SERVER_INFO = { name: 'assistwen-spire-mcp', version: '1.1.0' } as const;
 
 async function dispatchSingle(
   sql: Sql,
   rpc: unknown,
   scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+  requestProtocolVersion: string = DEFAULT_PROTOCOL_VERSION,
 ): Promise<Record<string, unknown> | null> {
   const id = isPlainObject(rpc) ? (rpc['id'] ?? null) : null;
   if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
@@ -508,14 +540,19 @@ async function dispatchSingle(
       jsonrpc: '2.0',
       id,
       result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
         protocolVersion: LATEST_PROTOCOL_VERSION,
         supportedVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
         supportedProtocolVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
-        serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
+        serverInfo: SERVER_INFO,
         capabilities: { tools: {} },
+        _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
       },
     };
   }
+  const useModernEnvelope = requestProtocolVersion === LATEST_PROTOCOL_VERSION;
   if (method === 'initialize') {
     const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
     const requestedVersion = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'] : '';
@@ -527,14 +564,22 @@ async function dispatchSingle(
       id,
       result: {
         protocolVersion: negotiatedVersion,
-        serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
+        serverInfo: SERVER_INFO,
         capabilities: { tools: {} },
       },
     };
   }
-  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
-  if (method === 'tools/call') return dispatchToolCall(sql, id, rpc['params'], scopes);
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: useModernEnvelope ? { resultType: 'complete' } : {} };
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: useModernEnvelope
+        ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: REGISTRY.map((r) => r.spec) }
+        : { tools: REGISTRY.map((r) => r.spec) },
+    };
+  }
+  if (method === 'tools/call') return dispatchToolCall(sql, id, rpc['params'], scopes, useModernEnvelope);
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 
@@ -570,11 +615,14 @@ export async function handleMcpRequest(
     if (body.length === 0) {
       return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
     }
-    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item, scopes)));
+    const batchInit = body.find((item) => isPlainObject(item) && item['method'] === 'initialize');
+    const items = await Promise.all(
+      body.map((item) => dispatchSingle(sql, item, scopes, resolveRequestProtocolVersion(request, batchInit ?? item))),
+    );
     const out = items.filter((r): r is Record<string, unknown> => r !== null);
     return out.length > 0 ? jsonResp(out, 200) : new Response(null, { status: 202 });
   }
-  const single = await dispatchSingle(sql, body, scopes);
+  const single = await dispatchSingle(sql, body, scopes, resolveRequestProtocolVersion(request, body));
   if (single === null) return new Response(null, { status: 202 });
   return jsonResp(single, 200);
 }

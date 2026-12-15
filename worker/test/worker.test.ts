@@ -1954,4 +1954,45 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
     bogusRowRes.result?.content?.[0]?.text ?? '',
     /Invalid tool arguments or store state/,
   );
+
+  // Dual-spec 2026-07-28 envelopes vs legacy 2025-11-25 envelopes
+  const postMcp = async (body: unknown, headers: Record<string, string> = {}) => {
+    const res = await worker.fetch(
+      new Request('https://spire.example.com/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+          'content-type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+    );
+    return (await res.json()) as { result: Record<string, unknown> };
+  };
+
+  const discover = await postMcp({ jsonrpc: '2.0', id: 1, method: 'server/discover' });
+  assert.equal(discover.result.protocolVersion, '2026-07-28');
+  assert.equal(discover.result.resultType, 'complete');
+  assert.equal(discover.result.ttlMs, 0);
+  assert.equal(discover.result.cacheScope, 'private');
+  assert.ok(Array.isArray(discover.result.supportedProtocolVersions));
+
+  const modernHeaders = { 'mcp-protocol-version': '2026-07-28' };
+  const modernPing = await postMcp({ jsonrpc: '2.0', id: 2, method: 'ping' }, modernHeaders);
+  assert.equal(modernPing.result.resultType, 'complete');
+  const legacyPing = await postMcp({ jsonrpc: '2.0', id: 3, method: 'ping' }, { 'mcp-protocol-version': '2025-11-25' });
+  assert.equal(legacyPing.result.resultType, undefined);
+
+  const modernList = await postMcp({ jsonrpc: '2.0', id: 4, method: 'tools/list' }, modernHeaders);
+  assert.equal(modernList.result.resultType, 'complete');
+  assert.equal(modernList.result.ttlMs, 0);
+  assert.equal(modernList.result.cacheScope, 'private');
+
+  const modernCall = await postMcp(
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' } } },
+    modernHeaders,
+  );
+  assert.equal(modernCall.result.resultType, 'complete');
 });
