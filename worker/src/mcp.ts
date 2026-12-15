@@ -6,6 +6,7 @@ import {
   DEFAULT_PROTOCOL_VERSION,
   DUAL_SPEC_PROTOCOL_VERSIONS,
   LATEST_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
 } from '@colorado-startups/character-kit/worker';
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
@@ -512,11 +513,11 @@ function extractMetaProtocolVersion(rpc: unknown): string {
 function decodeMcpNameHeader(raw: string | null): string | null {
   if (raw === null) return null;
   const trimmed = raw.trim();
-  const match = /^=\?utf-8\?([bB])\?([A-Za-z0-9+/=_-]+)\?=$/i.exec(trimmed);
-  if (!match || !match[2]) return trimmed;
+  if (!trimmed.startsWith('=?base64?')) return trimmed;
+  const match = /^=\?base64\?([A-Za-z0-9+/=]+)\?=$/.exec(trimmed);
+  if (!match || !match[1]) return null;
   try {
-    const normalized = match[2].replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(normalized);
+    const binary = atob(match[1]);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) {
       bytes[i] = binary.charCodeAt(i);
@@ -525,6 +526,12 @@ function decodeMcpNameHeader(raw: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function negotiateInitializeVersion(params: unknown): string {
+  const rawParams = isPlainObject(params) ? params : {};
+  const reqVer = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'].trim() : '';
+  return SUPPORTED_PROTOCOL_VERSIONS.includes(reqVer) ? reqVer : DEFAULT_PROTOCOL_VERSION;
 }
 
 type ProtocolResolution =
@@ -541,13 +548,12 @@ function resolveRequestProtocol(
   }
   const id = rpc['id'] ?? null;
   const method = rpc['method'];
+  const isNotification = !Object.prototype.hasOwnProperty.call(rpc, 'id') || rpc['id'] === undefined;
+  if (isNotification || method === 'notifications/initialized') {
+    return { ok: true, version: legacyFallbackVersion };
+  }
   if (method === 'initialize') {
-    const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
-    const reqVer = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'].trim() : '';
-    return {
-      ok: true,
-      version: DUAL_SPEC_PROTOCOL_VERSIONS.includes(reqVer) ? reqVer : DEFAULT_PROTOCOL_VERSION,
-    };
+    return { ok: true, version: negotiateInitializeVersion(rpc['params']) };
   }
 
   const headerVersion = request.headers.get('mcp-protocol-version')?.trim() || '';
@@ -686,16 +692,11 @@ async function dispatchSingle(
   }
   const useModernEnvelope = requestProtocolVersion === LATEST_PROTOCOL_VERSION;
   if (method === 'initialize') {
-    const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
-    const requestedVersion = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'] : '';
-    const negotiatedVersion = DUAL_SPEC_PROTOCOL_VERSIONS.includes(requestedVersion)
-      ? requestedVersion
-      : DEFAULT_PROTOCOL_VERSION;
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: negotiatedVersion,
+        protocolVersion: negotiateInitializeVersion(rpc['params']),
         serverInfo: SERVER_INFO,
         capabilities: { tools: {} },
       },

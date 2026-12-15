@@ -1991,13 +1991,27 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   const meta = discover.result._meta as Record<string, { name?: string; version?: string }>;
   assert.equal(meta?.['io.modelcontextprotocol/serverInfo']?.name, 'assistwen-spire-mcp');
 
-  const initModern = await postMcp({
+  const initFallback = await postMcp({
     jsonrpc: '2.0',
     id: 10,
     method: 'initialize',
     params: { protocolVersion: '2026-07-28' },
   });
-  assert.equal(initModern.result.protocolVersion, '2026-07-28');
+  assert.equal(initFallback.result.protocolVersion, '2025-11-25');
+
+  const notifyAck = await worker.fetch(
+    new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        'mcp-protocol-version': '2026-07-28',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    }),
+    env,
+  );
+  assert.equal(notifyAck.status, 202);
 
   const modernHeaders = (method: string, name?: string): Record<string, string> => ({
     'mcp-protocol-version': '2026-07-28',
@@ -2032,7 +2046,7 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   assert.equal(modernCall.result.resultType, 'complete');
   const modernB64Call = await postMcp(
     { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' }, _meta: modernMeta } },
-    modernHeaders('tools/call', `=?utf-8?B?${Buffer.from('search', 'utf8').toString('base64')}?=`),
+    modernHeaders('tools/call', `=?base64?${Buffer.from('search', 'utf8').toString('base64')}?=`),
   );
   assert.equal(modernB64Call.result.resultType, 'complete');
 
@@ -2069,6 +2083,13 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   );
   assert.equal(mismatchedName.status, 400);
   assert.equal(mismatchedName.json.error?.code, -32020);
+
+  const malformedB64Name = await postMcpRaw(
+    { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' }, _meta: modernMeta } },
+    modernHeaders('tools/call', '=?base64?not_valid!!?='),
+  );
+  assert.equal(malformedB64Name.status, 400);
+  assert.equal(malformedB64Name.json.error?.code, -32020);
 
   const batchOut = await postMcpRaw([
     { jsonrpc: '2.0', id: 18, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
