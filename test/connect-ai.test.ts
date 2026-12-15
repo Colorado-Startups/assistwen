@@ -26,6 +26,7 @@ test('validates HTTPS MCP endpoints, allows OpenAI/Grok hosts, and rejects .cn a
   assert.equal(validateMcpUrl('https://grok.com/mcp'), 'https://grok.com/mcp');
   for (const badUrl of [
     'http://spire.example.workers.dev',
+    'https://api.deepseek.com/mcp',
     'https://mirror.example.cn./mcp',
     'https://sub.example.cn/mcp',
     'https://127.0.0.1/mcp',

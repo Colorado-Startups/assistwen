@@ -4,6 +4,8 @@
 
 import {
   DEFAULT_PROTOCOL_VERSION,
+  DUAL_SPEC_PROTOCOL_VERSIONS,
+  LATEST_PROTOCOL_VERSION,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from '@colorado-startups/character-kit/worker';
 import type { Sql } from '../../src/store/sql.ts';
@@ -458,6 +460,7 @@ async function dispatchToolCall(
   id: unknown,
   params: unknown,
   scopes: ReadonlySet<string>,
+  useModernEnvelope: boolean = false,
 ): Promise<Record<string, unknown>> {
   if (!isPlainObject(params) || typeof params['name'] !== 'string') {
     return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } };
@@ -480,20 +483,188 @@ async function dispatchToolCall(
   }
   try {
     const result = await entry.handler(sql, rawArgs);
-    return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } };
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: useModernEnvelope
+        ? { resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+        : { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
+    };
   } catch {
     return {
       jsonrpc: '2.0',
       id,
-      result: { isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] },
+      result: useModernEnvelope
+        ? { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] }
+        : { isError: true, content: [{ type: 'text', text: 'Invalid tool arguments or store state' }] },
     };
   }
 }
+
+function extractMetaProtocolVersion(rpc: unknown): string {
+  if (!isPlainObject(rpc) || !isPlainObject(rpc['params'])) return '';
+  const meta = rpc['params']['_meta'];
+  if (!isPlainObject(meta) || typeof meta['io.modelcontextprotocol/protocolVersion'] !== 'string') {
+    return '';
+  }
+  return meta['io.modelcontextprotocol/protocolVersion'].trim();
+}
+
+function decodeMcpNameHeader(raw: string | null): string | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('=?base64?')) return trimmed;
+  const match = /^=\?base64\?([A-Za-z0-9+/=]+)\?=$/.exec(trimmed);
+  if (!match || !match[1]) return null;
+  try {
+    const binary = atob(match[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function negotiateInitializeVersion(params: unknown): string {
+  const rawParams = isPlainObject(params) ? params : {};
+  const reqVer = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'].trim() : '';
+  return SUPPORTED_PROTOCOL_VERSIONS.includes(reqVer) ? reqVer : DEFAULT_PROTOCOL_VERSION;
+}
+
+type ProtocolResolution =
+  | { readonly ok: true; readonly version: string }
+  | { readonly ok: false; readonly error: Record<string, unknown> };
+
+function resolveRequestProtocol(
+  request: Request,
+  rpc: unknown,
+  legacyFallbackVersion: string = DEFAULT_PROTOCOL_VERSION,
+): ProtocolResolution {
+  if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
+    return { ok: true, version: legacyFallbackVersion };
+  }
+  const id = rpc['id'] ?? null;
+  const method = rpc['method'];
+  const isNotification = !Object.prototype.hasOwnProperty.call(rpc, 'id') || rpc['id'] === undefined;
+  if (isNotification || method === 'notifications/initialized') {
+    return { ok: true, version: legacyFallbackVersion };
+  }
+  if (method === 'initialize') {
+    return { ok: true, version: negotiateInitializeVersion(rpc['params']) };
+  }
+
+  const headerVersion = request.headers.get('mcp-protocol-version')?.trim() || '';
+  const metaVersion = extractMetaProtocolVersion(rpc);
+
+  if (headerVersion && !DUAL_SPEC_PROTOCOL_VERSIONS.includes(headerVersion)) {
+    return {
+      ok: false,
+      error: {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32022,
+          message: 'UnsupportedProtocolVersion',
+          data: { supported: [...DUAL_SPEC_PROTOCOL_VERSIONS], requested: headerVersion },
+        },
+      },
+    };
+  }
+  if (metaVersion && !DUAL_SPEC_PROTOCOL_VERSIONS.includes(metaVersion)) {
+    return {
+      ok: false,
+      error: {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32022,
+          message: 'UnsupportedProtocolVersion',
+          data: { supported: [...DUAL_SPEC_PROTOCOL_VERSIONS], requested: metaVersion },
+        },
+      },
+    };
+  }
+  if (headerVersion && metaVersion && headerVersion !== metaVersion) {
+    return {
+      ok: false,
+      error: {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32020,
+          message: 'HeaderMismatch',
+          data: { headerVersion, metaVersion },
+        },
+      },
+    };
+  }
+
+  if (headerVersion === LATEST_PROTOCOL_VERSION || metaVersion === LATEST_PROTOCOL_VERSION) {
+    if (headerVersion !== LATEST_PROTOCOL_VERSION || metaVersion !== LATEST_PROTOCOL_VERSION) {
+      return {
+        ok: false,
+        error: {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32020,
+            message: 'HeaderMismatch',
+            data: { reason: '2026-07-28 requests require matching MCP-Protocol-Version header and _meta' },
+          },
+        },
+      };
+    }
+    const mcpMethod = request.headers.get('mcp-method')?.trim() || '';
+    if (mcpMethod !== method) {
+      return {
+        ok: false,
+        error: {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32020,
+            message: 'HeaderMismatch',
+            data: { reason: 'Mcp-Method must match JSON-RPC method' },
+          },
+        },
+      };
+    }
+    if (method === 'tools/call') {
+      const toolName = isPlainObject(rpc['params']) && typeof rpc['params']['name'] === 'string'
+        ? rpc['params']['name']
+        : '';
+      const decodedName = decodeMcpNameHeader(request.headers.get('mcp-name'));
+      if (decodedName === null || decodedName !== toolName) {
+        return {
+          ok: false,
+          error: {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32020,
+              message: 'HeaderMismatch',
+              data: { reason: 'Mcp-Name must match tools/call params.name' },
+            },
+          },
+        };
+      }
+    }
+    return { ok: true, version: LATEST_PROTOCOL_VERSION };
+  }
+
+  return { ok: true, version: headerVersion || metaVersion || legacyFallbackVersion };
+}
+
+const SERVER_INFO = { name: 'assistwen-spire-mcp', version: '1.1.0' } as const;
 
 async function dispatchSingle(
   sql: Sql,
   rpc: unknown,
   scopes: ReadonlySet<string> = DEFAULT_ALLOWED_SCOPES,
+  requestProtocolVersion: string = DEFAULT_PROTOCOL_VERSION,
 ): Promise<Record<string, unknown> | null> {
   const id = isPlainObject(rpc) ? (rpc['id'] ?? null) : null;
   if (!isPlainObject(rpc) || rpc['jsonrpc'] !== '2.0' || typeof rpc['method'] !== 'string') {
@@ -502,25 +673,46 @@ async function dispatchSingle(
   const isNotification = !Object.prototype.hasOwnProperty.call(rpc, 'id') || rpc['id'] === undefined;
   const method = rpc['method'];
   if (isNotification || method === 'notifications/initialized') return null;
-  if (method === 'initialize') {
-    const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
-    const requestedVersion = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'] : '';
-    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
-      ? requestedVersion
-      : DEFAULT_PROTOCOL_VERSION;
+  if (method === 'server/discover') {
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: negotiatedVersion,
-        serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        supportedVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
+        supportedProtocolVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
+        serverInfo: SERVER_INFO,
+        capabilities: { tools: {} },
+        _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
+      },
+    };
+  }
+  const useModernEnvelope = requestProtocolVersion === LATEST_PROTOCOL_VERSION;
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: negotiateInitializeVersion(rpc['params']),
+        serverInfo: SERVER_INFO,
         capabilities: { tools: {} },
       },
     };
   }
-  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: REGISTRY.map((r) => r.spec) } };
-  if (method === 'tools/call') return dispatchToolCall(sql, id, rpc['params'], scopes);
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: useModernEnvelope ? { resultType: 'complete' } : {} };
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: useModernEnvelope
+        ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: REGISTRY.map((r) => r.spec) }
+        : { tools: REGISTRY.map((r) => r.spec) },
+    };
+  }
+  if (method === 'tools/call') return dispatchToolCall(sql, id, rpc['params'], scopes, useModernEnvelope);
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 
@@ -556,11 +748,26 @@ export async function handleMcpRequest(
     if (body.length === 0) {
       return jsonResp({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
     }
-    const items = await Promise.all(body.map((item) => dispatchSingle(sql, item, scopes)));
+    const batchInit = body.find((item) => isPlainObject(item) && item['method'] === 'initialize');
+    const initNegotiated = batchInit ? resolveRequestProtocol(request, batchInit) : null;
+    const legacyFallback = initNegotiated && initNegotiated.ok && initNegotiated.version !== LATEST_PROTOCOL_VERSION
+      ? initNegotiated.version
+      : DEFAULT_PROTOCOL_VERSION;
+    const items = await Promise.all(
+      body.map((item) => {
+        const resolved = resolveRequestProtocol(request, item, legacyFallback);
+        if (!resolved.ok) return resolved.error;
+        return dispatchSingle(sql, item, scopes, resolved.version);
+      }),
+    );
     const out = items.filter((r): r is Record<string, unknown> => r !== null);
     return out.length > 0 ? jsonResp(out, 200) : new Response(null, { status: 202 });
   }
-  const single = await dispatchSingle(sql, body, scopes);
+  const resolved = resolveRequestProtocol(request, body);
+  if (!resolved.ok) {
+    return jsonResp(resolved.error, 400);
+  }
+  const single = await dispatchSingle(sql, body, scopes, resolved.version);
   if (single === null) return new Response(null, { status: 202 });
   return jsonResp(single, 200);
 }
