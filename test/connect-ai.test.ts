@@ -121,12 +121,31 @@ test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
     const xaiAlias = connectClient('xai', url, { configPath: path.join(tmp, 'xai.toml'), dryRun: true });
     assert.equal(xaiAlias.client, 'grok');
 
-    // Verify expected TOML paths and 12 distinct default config paths across the 13 clients
+    // Verify expected default config paths across all 13 clients (12 distinct paths)
+    assert.equal(resolveClientPath('antigravity', { homeDir: tmp }), path.join(tmp, '.gemini', 'config', 'mcp_config.json'));
+    assert.equal(resolveClientPath('gemini', { homeDir: tmp }), path.join(tmp, '.gemini', 'settings.json'));
+    assert.equal(resolveClientPath('devin', { homeDir: tmp }), path.join(tmp, '.config', 'devin', 'mcp.json'));
+    assert.equal(resolveClientPath('opencode', { homeDir: tmp }), path.join(tmp, '.config', 'opencode', 'opencode.json'));
+    assert.equal(resolveClientPath('goose', { homeDir: tmp }), path.join(tmp, '.config', 'goose', 'config.yaml'));
+    assert.equal(resolveClientPath('zed', { homeDir: tmp }), path.join(tmp, '.config', 'zed', 'settings.json'));
+    assert.equal(resolveClientPath('claude', { homeDir: tmp, platform: 'linux' }), path.join(tmp, '.config', 'Claude', 'claude_desktop_config.json'));
     assert.equal(resolveClientPath('chatgpt', { homeDir: tmp }), path.join(tmp, '.codex', 'config.toml'));
     assert.equal(resolveClientPath('codex', { homeDir: tmp }), path.join(tmp, '.codex', 'config.toml'));
+    assert.equal(resolveClientPath('copilot', { homeDir: tmp, cwd: tmp }), path.join(tmp, '.vscode', 'mcp.json'));
     assert.equal(resolveClientPath('grok', { homeDir: tmp }), path.join(tmp, '.grok', 'config.toml'));
+    assert.equal(resolveClientPath('lmstudio', { homeDir: tmp }), path.join(tmp, '.lmstudio', 'mcp.json'));
+    assert.equal(
+      resolveClientPath('anythingllm', { homeDir: tmp, platform: 'linux' }),
+      path.join(tmp, '.config', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json'),
+    );
     const paths = new Set(ALLOWED_CLIENTS.map((c) => resolveClientPath(c, { homeDir: tmp, cwd: tmp, platform: 'linux' })));
     assert.equal(paths.size, 12);
+
+    // Uniform validateMcpUrl acceptance across all 13 clients (e.g. parentheses in path, hyphenated workers.dev labels)
+    for (const c of ALLOWED_CLIENTS) {
+      assert.equal(connectClient(c, 'https://example.com/team(v2)', { dryRun: true }).mcpUrl, 'https://example.com/team(v2)/mcp');
+      assert.equal(connectClient(c, 'https://assistwen-kimi.myacct.workers.dev', { dryRun: true }).mcpUrl, 'https://assistwen-kimi.myacct.workers.dev/mcp');
+    }
 
     // Uninstall JSON removes only assistwen
     uninstallClient('antigravity', { configPath: antPath });
