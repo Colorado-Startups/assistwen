@@ -1978,21 +1978,45 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   assert.equal(discover.result.ttlMs, 0);
   assert.equal(discover.result.cacheScope, 'private');
   assert.ok(Array.isArray(discover.result.supportedProtocolVersions));
+  const meta = discover.result._meta as Record<string, { name?: string; version?: string }>;
+  assert.equal(meta?.['io.modelcontextprotocol/serverInfo']?.name, 'assistwen-spire-mcp');
+
+  const initModern = await postMcp({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'initialize',
+    params: { protocolVersion: '2026-07-28' },
+  });
+  assert.equal(initModern.result.protocolVersion, '2026-07-28');
 
   const modernHeaders = { 'mcp-protocol-version': '2026-07-28' };
+  const legacyHeaders = { 'mcp-protocol-version': '2025-11-25' };
   const modernPing = await postMcp({ jsonrpc: '2.0', id: 2, method: 'ping' }, modernHeaders);
   assert.equal(modernPing.result.resultType, 'complete');
-  const legacyPing = await postMcp({ jsonrpc: '2.0', id: 3, method: 'ping' }, { 'mcp-protocol-version': '2025-11-25' });
+  const legacyPing = await postMcp({ jsonrpc: '2.0', id: 3, method: 'ping' }, legacyHeaders);
   assert.equal(legacyPing.result.resultType, undefined);
 
   const modernList = await postMcp({ jsonrpc: '2.0', id: 4, method: 'tools/list' }, modernHeaders);
   assert.equal(modernList.result.resultType, 'complete');
   assert.equal(modernList.result.ttlMs, 0);
   assert.equal(modernList.result.cacheScope, 'private');
+  const legacyList = await postMcp({ jsonrpc: '2.0', id: 11, method: 'tools/list' }, legacyHeaders);
+  assert.equal(legacyList.result.resultType, undefined);
 
   const modernCall = await postMcp(
     { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' } } },
     modernHeaders,
   );
   assert.equal(modernCall.result.resultType, 'complete');
+  const modernErrCall = await postMcp(
+    { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'fetch', arguments: { id: 'assistwen://message/%3Cinv-nimbus%40example.com%3E?row=999999' } } },
+    modernHeaders,
+  );
+  assert.equal(modernErrCall.result.resultType, 'complete');
+  assert.equal(modernErrCall.result.isError, true);
+  const legacyCall = await postMcp(
+    { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' } } },
+    legacyHeaders,
+  );
+  assert.equal(legacyCall.result.resultType, undefined);
 });

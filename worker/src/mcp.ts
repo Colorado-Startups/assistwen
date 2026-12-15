@@ -459,6 +459,7 @@ async function dispatchToolCall(
   id: unknown,
   params: unknown,
   scopes: ReadonlySet<string>,
+  useModernEnvelope: boolean = false,
 ): Promise<Record<string, unknown>> {
   if (!isPlainObject(params) || typeof params['name'] !== 'string') {
     return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } };
