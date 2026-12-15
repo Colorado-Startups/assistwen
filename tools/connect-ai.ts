@@ -1,30 +1,72 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Configure any of the 13 AI Desktop Apps for Assistwen Remote /mcp (OAuth 2.1 DCR + PKCE S256).
+// Configure AI Desktop Apps for Assistwen Remote /mcp (OAuth 2.1 DCR + PKCE S256).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { AI_CLIENTS, renderClientRecipe, type AiClientEntry } from '@colorado-startups/character-kit/registry';
 
-export const ALLOWED_CLIENTS = Object.freeze([
-  'antigravity',
-  'gemini',
-  'claude',
-  'chatgpt',
-  'codex',
-  'copilot',
-  'grok',
-  'devin',
-  'opencode',
-  'goose',
-  'zed',
-  'lmstudio',
-  'anythingllm',
-] as const);
+export type AllowedClient = string;
 
-export type AllowedClient = (typeof ALLOWED_CLIENTS)[number];
+interface ClientSpec {
+  readonly id: AllowedClient;
+  readonly entry: AiClientEntry;
+}
+
+const EXCLUDED_CONFIG_PREFIXES = ['.cursor/', '.codeium/'];
+
+function buildSpecs(): readonly ClientSpec[] {
+  const specs: ClientSpec[] = [];
+  for (const entry of AI_CLIENTS) {
+    if (
+      entry.configFormat === 'portal' ||
+      entry.aliases.includes('ollmcp') ||
+      EXCLUDED_CONFIG_PREFIXES.some((p) => entry.configPath.includes(p))
+    ) {
+      continue;
+    }
+    if (entry.aliases.includes('agy')) {
+      specs.unshift({ id: entry.id, entry });
+      if (entry.aliases[0]) specs.push({ id: entry.aliases[0], entry });
+      continue;
+    }
+    if (entry.id.endsWith('-copilot')) {
+      specs.push({ id: 'copilot', entry });
+      continue;
+    }
+    if (entry.id === 'openai') {
+      for (const alias of entry.aliases) specs.push({ id: alias, entry });
+      continue;
+    }
+    specs.push({ id: entry.id, entry });
+    if (entry.aliases.includes('anythingllm')) {
+      specs.push({ id: 'anythingllm', entry });
+    }
+  }
+  return specs;
+}
+
+const CLIENT_SPECS: readonly ClientSpec[] = buildSpecs();
+const SPEC_BY_ID = new Map<string, ClientSpec>(CLIENT_SPECS.map((s) => [s.id, s]));
+
+export const ALLOWED_CLIENTS: readonly AllowedClient[] = Object.freeze(CLIENT_SPECS.map((s) => s.id));
+
+const AGY_ENTRY = CLIENT_SPECS[0]!.entry;
+const GEMINI_ALIAS_ID = AGY_ENTRY.aliases[0] ?? 'gem';
+
+function buildAliases(): Readonly<Record<string, AllowedClient>> {
+  const out: Record<string, AllowedClient> = {};
+  const openAiEntry = AI_CLIENTS.find((c) => c.id === 'openai');
+  if (openAiEntry?.aliases[0]) out['openai'] = openAiEntry.aliases[0];
+  const xAiEntry = AI_CLIENTS.find((c) => c.docUrl.includes('x.ai'));
+  if (xAiEntry) out['xai'] = xAiEntry.id;
+  return out;
+}
+
+const CLIENT_ALIASES: Readonly<Record<string, AllowedClient>> = buildAliases();
 
 export interface ClientOptions {
   readonly configPath?: string;
@@ -54,11 +96,6 @@ export interface UninstallResult {
   readonly backupPath?: string | null;
   readonly content?: string;
 }
-
-const CLIENT_ALIASES: Readonly<Record<string, AllowedClient>> = {
-  openai: 'chatgpt',
-  xai: 'grok',
-};
 
 function isPrivateOrLoopbackHost(host: string): boolean {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
@@ -105,11 +142,7 @@ export function validateMcpUrl(rawUrl: string): string {
   if (u.protocol !== 'https:') throw new Error('MCP endpoint must use https://');
   if (u.username || u.password) throw new Error('MCP endpoint URL must not include credentials');
   const host = u.hostname.toLowerCase().replace(/\.+$/, '');
-  if (
-    !host ||
-    host.endsWith('.cn') ||
-    isPrivateOrLoopbackHost(host)
-  ) {
+  if (!host || host.endsWith('.cn') || isPrivateOrLoopbackHost(host)) {
     throw new Error(`Disallowed MCP host: ${host || 'empty'}`);
   }
   const port = u.port ? `:${u.port}` : '';
@@ -125,10 +158,10 @@ export function validateMcpUrl(rawUrl: string): string {
 export function normalizeClient(client: string): AllowedClient {
   const raw = String(client || '').trim().toLowerCase();
   const id = CLIENT_ALIASES[raw] ?? raw;
-  if (!(ALLOWED_CLIENTS as readonly string[]).includes(id)) {
+  if (!SPEC_BY_ID.has(id)) {
     throw new Error(`Unsupported AI client: ${client}`);
   }
-  return id as AllowedClient;
+  return id;
 }
 
 export function resolveClientPath(client: string, options: ClientOptions = {}): string {
@@ -138,41 +171,29 @@ export function resolveClientPath(client: string, options: ClientOptions = {}): 
   const platform = options.platform || process.platform;
   const appData = options.appData || process.env['APPDATA'] || path.join(home, 'AppData', 'Roaming');
 
-  switch (id) {
-    case 'antigravity':
-      return path.join(home, '.gemini', 'config', 'mcp_config.json');
-    case 'gemini':
-      return path.join(home, '.gemini', 'settings.json');
-    case 'opencode':
-      return path.join(home, '.config', 'opencode', 'opencode.json');
-    case 'devin':
-      return path.join(home, '.config', 'devin', 'mcp.json');
-    case 'goose':
-      return path.join(home, '.config', 'goose', 'config.yaml');
-    case 'zed':
-      return path.join(home, '.config', 'zed', 'settings.json');
-    case 'claude':
-      if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
-      if (platform === 'win32') return path.join(appData, 'Claude', 'claude_desktop_config.json');
-      return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
-    case 'chatgpt':
-    case 'codex':
-      return path.join(home, '.codex', 'config.toml');
-    case 'copilot':
-      return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
-    case 'grok':
-      return path.join(home, '.grok', 'config.toml');
-    case 'lmstudio':
-      return path.join(home, '.lmstudio', 'mcp.json');
-    case 'anythingllm':
-      if (platform === 'darwin') {
-        return path.join(home, 'Library', 'Application Support', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
-      }
-      if (platform === 'win32') {
-        return path.join(appData, 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
-      }
-      return path.join(home, '.config', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+  if (id === 'claude') {
+    if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+    if (platform === 'win32') return path.join(appData, 'Claude', 'claude_desktop_config.json');
+    return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
   }
+  if (id === 'anythingllm') {
+    if (platform === 'darwin') {
+      return path.join(home, 'Library', 'Application Support', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+    }
+    if (platform === 'win32') {
+      return path.join(appData, 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+    }
+    return path.join(home, '.config', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json');
+  }
+  if (id === 'copilot') {
+    return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
+  }
+  if (id === GEMINI_ALIAS_ID) {
+    return path.join(home, '.gemini', 'settings.json');
+  }
+  const spec = SPEC_BY_ID.get(id)!;
+  const rel = spec.entry.configPath.startsWith('~/') ? spec.entry.configPath.slice(2) : spec.entry.configPath;
+  return path.join(home, ...rel.split('/'));
 }
 
 export function stripJsoncComments(source: string): string {
@@ -255,28 +276,22 @@ function entryForJsonClient(
   client: AllowedClient,
   mcpUrl: string,
 ): { readonly rootKey: string; readonly value: Record<string, unknown> } {
-  switch (client) {
-    case 'antigravity':
-      return { rootKey: 'mcpServers', value: { serverUrl: mcpUrl } };
-    case 'gemini':
-      return { rootKey: 'mcpServers', value: { httpUrl: mcpUrl } };
-    case 'opencode':
-      return { rootKey: 'mcp', value: { type: 'remote', url: mcpUrl, oauth: {} } };
-    case 'devin':
-      return { rootKey: 'mcpServers', value: { url: mcpUrl } };
-    case 'zed':
-      return { rootKey: 'context_servers', value: { url: mcpUrl } };
-    case 'claude':
-      return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
-    case 'copilot':
-      return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
-    case 'lmstudio':
-      return { rootKey: 'mcpServers', value: { url: mcpUrl } };
-    case 'anythingllm':
-      return { rootKey: 'mcpServers', value: { type: 'streamable', url: mcpUrl } };
-    default:
-      throw new Error(`No JSON schema for ${client}`);
+  if (client === AGY_ENTRY.id) return { rootKey: 'mcpServers', value: { serverUrl: mcpUrl } };
+  if (client === GEMINI_ALIAS_ID) return { rootKey: 'mcpServers', value: { httpUrl: mcpUrl } };
+  if (client === 'claude') return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
+  if (client === 'copilot') return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
+  if (client === 'anythingllm') return { rootKey: 'mcpServers', value: { type: 'streamable', url: mcpUrl } };
+
+  const spec = SPEC_BY_ID.get(client);
+  if (!spec || spec.entry.configFormat !== 'json') {
+    throw new Error(`No JSON schema for ${client}`);
   }
+  const rendered = renderClientRecipe(spec.entry, { slug: 'assistwen', name: 'Assistwen', mcpUrl });
+  const parsed = JSON.parse(rendered.remoteConfig) as Record<string, Record<string, Record<string, unknown>>>;
+  const rootKey = Object.keys(parsed)[0] ?? 'mcpServers';
+  const entryValue = { ...(parsed[rootKey]?.['assistwen'] ?? { url: mcpUrl }) };
+  if (rootKey === 'mcp') entryValue['oauth'] = {};
+  return { rootKey, value: entryValue };
 }
 
 export function mergeJsonConfig(existingText: string, client: string, mcpUrl: string, uninstall = false): string {
@@ -423,11 +438,11 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
   const validUrl = validateMcpUrl(mcpUrl);
   const filePath = resolveClientPath(id, options);
   const existing = fs.existsSync(filePath) ? (assertNoSymlink(filePath), fs.readFileSync(filePath, 'utf8')) : '';
-  const isTomlClient = id === 'codex' || id === 'chatgpt' || id === 'grok';
+  const fmt = SPEC_BY_ID.get(id)!.entry.configFormat;
   const content =
-    id === 'goose'
+    fmt === 'yaml'
       ? mergeGooseYaml(existing, validUrl, false)
-      : isTomlClient
+      : fmt === 'toml'
         ? mergeCodexToml(existing, validUrl, false)
         : mergeJsonConfig(existing, id, validUrl, false);
 
@@ -446,11 +461,11 @@ export function uninstallClient(client: string, options: ClientOptions = {}): Un
   }
   assertNoSymlink(filePath);
   const existing = fs.readFileSync(filePath, 'utf8');
-  const isTomlClient = id === 'codex' || id === 'chatgpt' || id === 'grok';
+  const fmt = SPEC_BY_ID.get(id)!.entry.configFormat;
   const content =
-    id === 'goose'
+    fmt === 'yaml'
       ? mergeGooseYaml(existing, '', true)
-      : isTomlClient
+      : fmt === 'toml'
         ? mergeCodexToml(existing, '', true)
         : mergeJsonConfig(existing, id, '', true);
 
@@ -504,7 +519,7 @@ const isMain =
 
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
-  const rawTargets = opts.clients.length ? opts.clients : ['antigravity'];
+  const rawTargets = opts.clients.length ? opts.clients : [ALLOWED_CLIENTS[0]!];
   const targets = rawTargets.includes('all') ? [...ALLOWED_CLIENTS] : rawTargets;
   const results = targets.map((c) =>
     opts.uninstall
