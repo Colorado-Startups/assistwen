@@ -18,13 +18,13 @@ flowchart LR
 | **13+ AI Desktop Surfaces** | Live (`tools/connect-ai.ts`, `server.json`, `plugin/SKILL.md`) | OAuth 2.1 `/authorize` 302 + DCR + symmetric `assistwen:read` / `assistwen:propose` + fail-closed owner guard |
 | **Edge-Native Sync & Storage** | Live (`worker/src/{do,index}.ts`, `15m` Cron) | Google + M365 sync, RAM-only Apple `--mode cloudflare-only` (`0 B` local SQLite DB), `16 KB` cap, `90d` compaction |
 | **Buyer GitHub Vault** | Live (`templates/buyer-vault/`, `assistwen-setup`) | Automated upstream lock PRs (`bump.yml`), `STYLE.md` + `initiatives.md` persona config |
-| **Character Kit Wave H** | Live (`#63` + `#64`, `d7afac8`, `v1.1.8`) | Imports `@colorado-startups/character-kit/worker` + `/pack`; `1` shared MCP version set (`2026-07-28`), `1` cron |
+| **Character Kit Wave H** | Live (`#63` + `#64`, `d7afac8`, `^1.1.7` / kit `v1.1.8`) | Imports `@colorado-startups/character-kit/worker` + `/pack`; `1` shared MCP version set (`2026-07-28`), `1` cron |
 
 ## Priority Pickup ([Board #14](https://github.com/orgs/Colorado-Startups/projects/14))
 
 | Order | Tracker | Status | Scope |
 |---:|---|---|---|
-| `1` | [`#55`](https://github.com/Colorado-Startups/assistwen/issues/55) | `Next` | Publish `@colorado-startups/assistwen@2.0.0` to npm & submit `server.json` to official MCP directories |
+| `1` | [`#55`](https://github.com/Colorado-Startups/assistwen/issues/55) | `Next` | Publish `assistwen@2.0.0` to npm & submit `server.json` to official MCP directories |
 
 ## Wiki Map
 
