@@ -1956,7 +1956,7 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   );
 
   // Dual-spec 2026-07-28 envelopes vs legacy 2025-11-25 envelopes
-  const postMcp = async (body: unknown, headers: Record<string, string> = {}) => {
+  const postMcpRaw = async (body: unknown, headers: Record<string, string> = {}) => {
     const res = await worker.fetch(
       new Request('https://spire.example.com/mcp', {
         method: 'POST',
@@ -1969,7 +1969,17 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
       }),
       env,
     );
-    return (await res.json()) as { result: Record<string, unknown> };
+    return {
+      status: res.status,
+      json: (await res.json()) as {
+        result?: Record<string, unknown>;
+        error?: { code: number; message: string; data?: Record<string, unknown> };
+      },
+    };
+  };
+  const postMcp = async (body: unknown, headers: Record<string, string> = {}) => {
+    const out = await postMcpRaw(body, headers);
+    return out.json as { result: Record<string, unknown> };
   };
 
   const discover = await postMcp({ jsonrpc: '2.0', id: 1, method: 'server/discover' });
@@ -1989,14 +1999,26 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   });
   assert.equal(initModern.result.protocolVersion, '2026-07-28');
 
-  const modernHeaders = { 'mcp-protocol-version': '2026-07-28' };
+  const modernHeaders = (method: string, name?: string): Record<string, string> => ({
+    'mcp-protocol-version': '2026-07-28',
+    'mcp-method': method,
+    ...(name ? { 'mcp-name': name } : {}),
+  });
+  const modernMeta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
   const legacyHeaders = { 'mcp-protocol-version': '2025-11-25' };
-  const modernPing = await postMcp({ jsonrpc: '2.0', id: 2, method: 'ping' }, modernHeaders);
+
+  const modernPing = await postMcp(
+    { jsonrpc: '2.0', id: 2, method: 'ping', params: { _meta: modernMeta } },
+    modernHeaders('ping'),
+  );
   assert.equal(modernPing.result.resultType, 'complete');
   const legacyPing = await postMcp({ jsonrpc: '2.0', id: 3, method: 'ping' }, legacyHeaders);
   assert.equal(legacyPing.result.resultType, undefined);
 
-  const modernList = await postMcp({ jsonrpc: '2.0', id: 4, method: 'tools/list' }, modernHeaders);
+  const modernList = await postMcp(
+    { jsonrpc: '2.0', id: 4, method: 'tools/list', params: { _meta: modernMeta } },
+    modernHeaders('tools/list'),
+  );
   assert.equal(modernList.result.resultType, 'complete');
   assert.equal(modernList.result.ttlMs, 0);
   assert.equal(modernList.result.cacheScope, 'private');
@@ -2004,13 +2026,19 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   assert.equal(legacyList.result.resultType, undefined);
 
   const modernCall = await postMcp(
-    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' } } },
-    modernHeaders,
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' }, _meta: modernMeta } },
+    modernHeaders('tools/call', 'search'),
   );
   assert.equal(modernCall.result.resultType, 'complete');
+  const modernB64Call = await postMcp(
+    { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' }, _meta: modernMeta } },
+    modernHeaders('tools/call', `=?utf-8?B?${Buffer.from('search', 'utf8').toString('base64')}?=`),
+  );
+  assert.equal(modernB64Call.result.resultType, 'complete');
+
   const modernErrCall = await postMcp(
-    { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'fetch', arguments: { id: 'assistwen://message/%3Cinv-nimbus%40example.com%3E?row=999999' } } },
-    modernHeaders,
+    { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'fetch', arguments: { id: 'assistwen://message/%3Cinv-nimbus%40example.com%3E?row=999999' }, _meta: modernMeta } },
+    modernHeaders('tools/call', 'fetch'),
   );
   assert.equal(modernErrCall.result.resultType, 'complete');
   assert.equal(modernErrCall.result.isError, true);
@@ -2019,4 +2047,35 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
     legacyHeaders,
   );
   assert.equal(legacyCall.result.resultType, undefined);
+
+  const unsupported = await postMcpRaw(
+    { jsonrpc: '2.0', id: 15, method: 'ping' },
+    { 'mcp-protocol-version': '2099-01-01' },
+  );
+  assert.equal(unsupported.status, 400);
+  assert.equal(unsupported.json.error?.code, -32022);
+  assert.equal(unsupported.json.error?.data?.['requested'], '2099-01-01');
+
+  const missingMethod = await postMcpRaw(
+    { jsonrpc: '2.0', id: 16, method: 'tools/list', params: { _meta: modernMeta } },
+    { 'mcp-protocol-version': '2026-07-28' },
+  );
+  assert.equal(missingMethod.status, 400);
+  assert.equal(missingMethod.json.error?.code, -32020);
+
+  const mismatchedName = await postMcpRaw(
+    { jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'search', arguments: { query: 'Nimbus' }, _meta: modernMeta } },
+    modernHeaders('tools/call', 'other_tool'),
+  );
+  assert.equal(mismatchedName.status, 400);
+  assert.equal(mismatchedName.json.error?.code, -32020);
+
+  const batchOut = await postMcpRaw([
+    { jsonrpc: '2.0', id: 18, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
+    { jsonrpc: '2.0', id: 19, method: 'ping', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2099-01-01' } } },
+  ]);
+  assert.equal(batchOut.status, 200);
+  const batchArr = batchOut.json as unknown as Array<{ id: number; result?: Record<string, unknown>; error?: { code: number } }>;
+  assert.equal(batchArr[0]?.result?.['protocolVersion'], '2025-11-25');
+  assert.equal(batchArr[1]?.error?.code, -32022);
 });
