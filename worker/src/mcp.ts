@@ -4,7 +4,8 @@
 
 import {
   DEFAULT_PROTOCOL_VERSION,
-  SUPPORTED_PROTOCOL_VERSIONS,
+  DUAL_SPEC_PROTOCOL_VERSIONS,
+  LATEST_PROTOCOL_VERSION,
 } from '@colorado-startups/character-kit/worker';
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
@@ -502,10 +503,23 @@ async function dispatchSingle(
   const isNotification = !Object.prototype.hasOwnProperty.call(rpc, 'id') || rpc['id'] === undefined;
   const method = rpc['method'];
   if (isNotification || method === 'notifications/initialized') return null;
+  if (method === 'server/discover') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        supportedVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
+        supportedProtocolVersions: [...DUAL_SPEC_PROTOCOL_VERSIONS],
+        serverInfo: { name: 'assistwen-spire-mcp', version: '1.1.0' },
+        capabilities: { tools: {} },
+      },
+    };
+  }
   if (method === 'initialize') {
     const rawParams = isPlainObject(rpc['params']) ? rpc['params'] : {};
     const requestedVersion = typeof rawParams['protocolVersion'] === 'string' ? rawParams['protocolVersion'] : '';
-    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+    const negotiatedVersion = DUAL_SPEC_PROTOCOL_VERSIONS.includes(requestedVersion)
       ? requestedVersion
       : DEFAULT_PROTOCOL_VERSION;
     return {

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isBlockedPrcHost } from '@colorado-startups/character-kit/pack';
 import { AI_CLIENTS, renderClientRecipe, type AiClientEntry } from '@colorado-startups/character-kit/registry';
 
 export type AllowedClient = string;
@@ -144,7 +145,7 @@ export function validateMcpUrl(rawUrl: string): string {
   if (u.protocol !== 'https:') throw new Error('MCP endpoint must use https://');
   if (u.username || u.password) throw new Error('MCP endpoint URL must not include credentials');
   const host = u.hostname.toLowerCase().replace(/\.+$/, '');
-  if (!host || host.endsWith('.cn') || isPrivateOrLoopbackHost(host)) {
+  if (!host || host.endsWith('.cn') || isBlockedPrcHost(host) || isPrivateOrLoopbackHost(host)) {
     throw new Error(`Disallowed MCP host: ${host || 'empty'}`);
   }
   const port = u.port ? `:${u.port}` : '';
