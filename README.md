@@ -38,8 +38,8 @@ flowchart LR
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
 | **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
-| **Next-Session Handoff** | [Next-Session Build and Dogfood Blueprint](docs/wiki/Next-Session-Build-and-Dogfood.md) (`v2.0.0` + `#53` shipped) |
-| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-pro` |
+| **Next-Session Handoff** | [Build, release and verification gates](docs/wiki/Next-Session-Build-and-Dogfood.md): version defect, publication, directories and unproven dogfood acceptance |
+| **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-app` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
 ## $0 Free Linux & macOS OSS Quickstart
