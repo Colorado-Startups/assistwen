@@ -10,7 +10,7 @@ flowchart LR
     W["worker/ ($0 DO + 15m Cron + /mcp)"]
     H["game/public/ (Sunlit HUD 13,755 B)"]
   end
-  subgraph PRO["Colorado-Startups/assistwen-pro (Store App)"]
+  subgraph PRO["Colorado-Startups/assistwen-app (Store App)"]
     T["Tauri 2 Mac + Windows App (4-File Thin Rust)"]
     Q["Sample Spire + 6-Quest Setup + Wax Seal"]
   end
