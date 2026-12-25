@@ -43,6 +43,12 @@ import {
 } from './auth.ts';
 
 const MAX_DCR_CLIENTS = 32;
+
+class DcrCapacityError extends Error {
+  constructor() {
+    super('OAuth client registration limit reached');
+  }
+}
 const MAX_BODY_CHARS = 16_384;
 const COMPACT_AGE_DAYS = 90;
 const EDGE_SYNC_MAX_MESSAGES = 20;
@@ -271,17 +277,20 @@ export class AssistwenSpire {
     }
   }
 
-  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS (FIFO eviction via rowid). */
+  /** Stores a dynamically registered OAuth 2.1 client capped at MAX_DCR_CLIENTS without evicting existing clients. */
   saveDcrClient(client: RegisteredClient): void {
+    const key = `oauth_client:${client.clientId}`;
     this.sql.transaction(() => {
-      const existing = this.sql.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'oauth_client:%' ORDER BY rowid ASC");
-      while (existing.length >= MAX_DCR_CLIENTS) {
-        const oldest = existing.shift();
-        if (oldest) this.sql.run('DELETE FROM meta WHERE key = ?', oldest.key);
+      const existing = this.sql.all<{ key: string }>('SELECT key FROM meta WHERE key = ?', key)[0];
+      if (!existing) {
+        const countRow = this.sql.all<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM meta WHERE key LIKE 'oauth_client:%'")[0];
+        if ((countRow?.cnt ?? 0) >= MAX_DCR_CLIENTS) {
+          throw new DcrCapacityError();
+        }
       }
       this.sql.run(
         'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
-        `oauth_client:${client.clientId}`,
+        key,
         JSON.stringify(client),
       );
     });
@@ -1067,18 +1076,29 @@ export class AssistwenSpire {
   }
 
   private async handleRegisterRoute(request: Request): Promise<Response> {
+    let client: RegisteredClient;
     try {
-      const client = registerDcrClient(await request.json());
-      this.saveDcrClient(client);
-      return json({
-        client_id: client.clientId,
-        client_name: client.clientName,
-        redirect_uris: client.redirectUris,
-        token_endpoint_auth_method: 'none',
-      }, 201);
+      client = registerDcrClient(await request.json());
     } catch {
       return json({ error: 'invalid_client_metadata', error_description: 'Invalid OAuth client registration metadata' }, 400);
     }
+    try {
+      this.saveDcrClient(client);
+    } catch (err) {
+      if (err instanceof DcrCapacityError) {
+        return json({
+          error: 'too_many_requests',
+          error_description: 'Maximum registered OAuth clients reached; revoke an existing client first',
+        }, 429);
+      }
+      throw err;
+    }
+    return json({
+      client_id: client.clientId,
+      client_name: client.clientName,
+      redirect_uris: client.redirectUris,
+      token_endpoint_auth_method: 'none',
+    }, 201);
   }
 
   private handleOAuthGetAuthorize(u: URL): Response {
