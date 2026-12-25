@@ -1,7 +1,7 @@
 {
   "name": "assistwen",
   "version": "1.1.0",
-  "description": "Sunlit Mirror Spire v2 Executive Assistant for Inbox Zero, Chrono Calendar, contacts, and Drive Scroll MCP workflows.",
+  "description": "Assistwen (open-source AI-powered Hero Agent): sunlit Mirror Spire v2 Executive Assistant for Inbox Zero, Chrono Calendar, contacts, and Drive Scroll MCP workflows.",
   "license": "Apache-2.0",
   "mcp": {
     "endpoint": "/mcp",
