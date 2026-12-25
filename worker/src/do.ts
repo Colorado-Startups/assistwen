@@ -839,9 +839,10 @@ export class AssistwenSpire {
     address: string;
     nextHistoryId: string | undefined;
   }> {
-    const rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
     let address = initialAddress;
     let nextHistoryId: string | undefined;
+    // Capture the starting history cursor BEFORE listing/backfilling so any message arriving during
+    // the backfill is either included in the snapshot or replayed by the next history sync.
     try {
       const profile = await fetchGoogleProfile(this.fetchFn, bearer);
       if (!cfg.address && profile.emailAddress) address = profile.emailAddress;
@@ -849,6 +850,7 @@ export class AssistwenSpire {
     } catch (err) {
       if (!/HTTP (403|404)/.test((err as Error).message)) throw err;
     }
+    const rawMessages = await listGmailRecentMessages(this.fetchFn, bearer, maxMessages);
     return { rawMessages, address, nextHistoryId };
   }
 

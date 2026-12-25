@@ -2480,3 +2480,121 @@ test('AssistwenSpire keeps Gmail historyId unchanged on page-2 failure and advan
   const rows = spire.sql.all<{ message_id: string }>('SELECT message_id FROM messages ORDER BY message_id ASC');
   assert.deepEqual(rows.map((r) => r.message_id), ['hist-a', 'hist-b']);
 });
+
+test('Gmail initial and expired-cursor recovery captures profile historyId before backfill and recovers interleaved arrivals', async () => {
+  const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
+
+  for (const mode of ['initial', 'expired404'] as const) {
+    const ctx = createMemoryDurableContext();
+    const order: string[] = [];
+    let failBackfill = true;
+    let phase: 'recovery' | 'replay' = 'recovery';
+
+    const mockFetch = (async (input: string | URL | Request) => {
+      const u = new URL(String(input));
+      if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/token') {
+        return new Response(JSON.stringify({ access_token: 'g-rec-tok', expires_in: 3600 }));
+      }
+      if (u.pathname.endsWith('/users/me/history')) {
+        order.push(`history:${u.searchParams.get('startHistoryId')}`);
+        if (phase === 'recovery') {
+          return new Response('Not Found', { status: 404 });
+        }
+        assert.equal(u.searchParams.get('startHistoryId'), '8000');
+        return new Response(
+          JSON.stringify({
+            historyId: '8001',
+            history: [
+              { messagesAdded: [{ message: { id: 'm-snap' } }, { message: { id: 'm-interleaved' } }] },
+            ],
+          }),
+        );
+      }
+      if (u.pathname.endsWith('/users/me/profile')) {
+        order.push('profile');
+        return new Response(JSON.stringify({ emailAddress: 'owner@example.com', historyId: '8000' }));
+      }
+      if (u.pathname.endsWith('/users/me/messages')) {
+        order.push('list');
+        if (failBackfill) {
+          return new Response('Service Unavailable', { status: 503 });
+        }
+        return new Response(JSON.stringify({ messages: [{ id: 'm-snap' }] }));
+      }
+      if (u.pathname.includes('/users/me/messages/')) {
+        const id = u.pathname.split('/messages/')[1]!;
+        order.push(`get:${id}`);
+        return new Response(
+          JSON.stringify({
+            id,
+            threadId: `th-${id}`,
+            snippet: `Msg ${id}`,
+            payload: {
+              headers: [
+                { name: 'From', value: 'peer@example.org' },
+                { name: 'To', value: 'owner@example.com' },
+                { name: 'Subject', value: `Subject ${id}` },
+                { name: 'Date', value: '2026-12-16T12:00:00Z' },
+              ],
+              body: { data: b64u(`Body ${id}`) },
+              mimeType: 'text/plain',
+            },
+          }),
+        );
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname.endsWith('/events')) {
+        return new Response(JSON.stringify({ items: [] }));
+      }
+      if (u.hostname === 'people.googleapis.com') {
+        return new Response(JSON.stringify({ connections: [] }));
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const spire = new AssistwenSpire(
+      ctx,
+      { GOOGLE_REFRESH_TOKEN: 'g-ref-rec', GOOGLE_CLIENT_SECRET: 'g-sec-rec' },
+      undefined,
+      mockFetch,
+    );
+    const seedCfg: Record<string, unknown> = {
+      provider: 'google',
+      accountId: `g-${mode}`,
+      address: 'owner@example.com',
+      clientId: 'cid-rec',
+      maxMessages: 10,
+    };
+    if (mode === 'expired404') seedCfg['historyId'] = '7500';
+    spire.sql.run('INSERT INTO meta (key, value) VALUES (?, ?)', 'provider_sync_config', JSON.stringify(seedCfg));
+
+    // 1) Backfill failure must NOT commit the replacement cursor 8000.
+    await assert.rejects(() =>
+      spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' })),
+    );
+    const cfgAfterFail = JSON.parse(
+      spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+    ) as { historyId?: string };
+    assert.equal(cfgAfterFail.historyId, mode === 'expired404' ? '7500' : undefined, `${mode}: failed backfill must not advance cursor`);
+    assert.ok(order.indexOf('profile') >= 0 && order.indexOf('profile') < order.indexOf('list'), `${mode}: profile must precede messages.list`);
+
+    // 2) Successful recovery commits 8000 captured before list/get.
+    order.length = 0;
+    failBackfill = false;
+    await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+    assert.ok(order.indexOf('profile') >= 0 && order.indexOf('profile') < order.indexOf('list'), `${mode}: profile must precede messages.list`);
+    const cfgAfterRecovery = JSON.parse(
+      spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+    ) as { historyId?: string };
+    assert.equal(cfgAfterRecovery.historyId, '8000');
+
+    // 3) Next tick replays history from 8000, recovers m-interleaved, and deduplicates m-snap.
+    phase = 'replay';
+    await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+    const cfgAfterReplay = JSON.parse(
+      spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+    ) as { historyId?: string };
+    assert.equal(cfgAfterReplay.historyId, '8001');
+    const rows = spire.sql.all<{ message_id: string }>('SELECT message_id FROM messages ORDER BY message_id ASC');
+    assert.deepEqual(rows.map((r) => r.message_id), ['m-interleaved', 'm-snap']);
+  }
+});
