@@ -12,7 +12,7 @@ stateDiagram-v2
 ```
 
 | Rank | XP | Mirror Charm Unlocked | Business Speedup |
-|---|---|---|---|
+|---|---:|---|---|
 | `Dawnlight` | `0` | **Dawn Shield** | Absorbs one combo break on recall |
 | `Lantern` | `300` | **VIP Beacon** | `+10` Clarity on swift VIP reply |
 | `Silverglass` | `700` | **Chrono Glass** | Highlights top 3 focus-safe slots |
@@ -21,3 +21,4 @@ stateDiagram-v2
 | `Radiant Spire` | `2,400` | **Radiant Spire** + **Voice Mirror** | `3.0x` multiplier on clean 5-card hand; `+12` Clarity on unedited voice-aligned reply |
 
 - **Autonomy First**: One-click **Hide Game HUD** and WCAG **Pause motion** stay always visible, with zero punishing streak loss.
+- **Arenas**: 5-card intent hands (`Dispatch Desk`), lazy `Chrono-Grid` (`Mirror of Time`), `VIP Contacts`, `Style & Prune Quest`, and `Scroll Vault` (Drive + iWork `.pages`/`.numbers`/`.key` metadata).
