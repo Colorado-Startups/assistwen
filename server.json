@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Colorado-Startups/assistwen",
   "title": "Assistwen Executive Assistant",
-  "description": "Local-first gamified Executive Assistant MCP for Inbox Zero, Chrono Calendar, and Drive Scrolls.",
+  "description": "Assistwen (AI-powered Hero Agent): local-first Executive Assistant MCP for inbox, calendar, Drive.",
   "version": "1.1.0",
   "repository": {
     "url": "https://github.com/Colorado-Startups/assistwen",

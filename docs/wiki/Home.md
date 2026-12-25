@@ -1,6 +1,8 @@
 # Assistwen Wiki (`Colorado-Startups/assistwen`)
 
-Visual guide to **Assistwen** (`uh-SIST-wen`, `Assistant` + `Arwen`), the open-source (`Apache-2.0`, `$0` Linux & macOS OSS) executive assistant engine for **Mirror Spire v2** Inbox Zero, Chrono Calendar scheduling, VIP contacts, and Drive + iWork Scroll triage on `$0` Cloudflare Edge.
+Visual guide to **Assistwen** (`uh-SIST-wen`, `Assistant` + `Arwen`), the open-source (`Apache-2.0`, `$0` Linux & macOS OSS) AI-powered **Hero Agent** (executive assistant engine) for **Mirror Spire v2** Inbox Zero, Chrono Calendar scheduling, VIP contacts, and Drive + iWork Scroll triage on `$0` Cloudflare Edge.
+
+> Assistwen is an open-source Hero Agent from Colorado Startups. It runs in your own AI tool and can make mistakes, so always verify email, calendar, contact, and Drive approvals before sending ([`Colorado-Startups/brand@v5.10.0`](https://github.com/Colorado-Startups/brand/releases/tag/v5.10.0), Decision 147).
 
 ```mermaid
 flowchart LR

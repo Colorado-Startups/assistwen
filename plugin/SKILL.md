@@ -12,6 +12,8 @@ metadata:
 
 # Assistwen Portable Executive Assistant Skill
 
+Assistwen is an open-source Hero Agent from Colorado Startups. It runs in your own AI tool and can make mistakes, so always verify email, calendar, contact, and Drive approvals before sending ([`Colorado-Startups/brand@v5.10.0`](https://github.com/Colorado-Startups/brand/releases/tag/v5.10.0), Decision 147).
+
 ```mermaid
 flowchart LR
   AI["13+ AI Desktop Surfaces"] -->|"OAuth 2.1 DCR + PKCE (/mcp)"| MCP["Assistwen Read + Propose MCP"]
