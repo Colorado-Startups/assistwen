@@ -199,6 +199,30 @@ test('buyer-vault bump workflow preserves retained branches with maintainer comm
     assert.equal(readPrs().length, 2);
     const refs = git(bareRemote, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).split('\n');
     assert.equal(refs.includes(`refs/heads/${baseBranch}-r3`), false);
+
+    // 5. Unrelated open PRs sharing prefix (${baseBranch}-revert, ${baseBranch}-r2-notes) do NOT dedupe a closed -r2,
+    // and closing -r2 advances to -r3 while leaving both retained base and -r2 branches intact.
+    const r2Sha = git(bareRemote, ['rev-parse', `refs/heads/${r2Branch}`]);
+    const state5 = readPrs();
+    state5[1]!.state = 'closed';
+    state5.push(
+      { number: 3, state: 'open', headRefName: `${baseBranch}-revert`, base: 'main', title: 'Revert', body: '' },
+      { number: 4, state: 'open', headRefName: `${baseBranch}-r2-notes`, base: 'main', title: 'Notes', body: '' },
+    );
+    fs.writeFileSync(stateFile, JSON.stringify(state5, null, 2));
+
+    const run5 = makeFreshClone('run5');
+    runStep(run5);
+    const prs5 = readPrs();
+    assert.equal(prs5.length, 5);
+    const r3Branch = `${baseBranch}-r3`;
+    assert.equal(prs5[4]?.headRefName, r3Branch);
+    assert.equal(prs5[4]?.state, 'open');
+    assert.equal(git(bareRemote, ['rev-parse', `refs/heads/${baseBranch}`]), maintainerSha);
+    assert.equal(git(bareRemote, ['rev-parse', `refs/heads/${r2Branch}`]), r2Sha);
+    const r3Lock = JSON.parse(git(bareRemote, ['show', `refs/heads/${r3Branch}:product.lock`])) as { sha: string; version: string };
+    assert.equal(r3Lock.sha, nextSha);
+    assert.equal(r3Lock.version, nextVersion);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

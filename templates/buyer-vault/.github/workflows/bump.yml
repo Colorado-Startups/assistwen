@@ -88,7 +88,10 @@ jobs:
             const fs = require("node:fs");
             const base = process.argv[1];
             const prs = JSON.parse(fs.readFileSync(0, "utf8"));
-            const matches = prs.filter((p) => p.headRefName === base || String(p.headRefName || "").startsWith(`${base}-r`));
+            const matches = prs.filter((p) => {
+              const h = String(p.headRefName || "");
+              return h === base || (h.startsWith(`${base}-r`) && /^[1-9]\d*$/.test(h.slice(base.length + 2)));
+            });
             process.stdout.write(String(matches.length));
           ' "${BASE_BRANCH}")"
           if [ "${OPEN_PRS}" -gt 0 ]; then
