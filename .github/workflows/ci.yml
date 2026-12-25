@@ -30,6 +30,7 @@ jobs:
         **/*.md
         package.json
         package-lock.json
+        .npmrc
         tsconfig.json
         tsconfig.bin.json
         tsconfig.game.json
@@ -46,6 +47,7 @@ jobs:
         desktop-linux/**
         package.json
         package-lock.json
+        .npmrc
         tsconfig.json
         tsconfig.bin.json
         tsconfig.game.json
