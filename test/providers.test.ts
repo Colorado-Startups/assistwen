@@ -180,3 +180,74 @@ test('Microsoft Graph adapter supports paginated /delta, origin guards, calendar
   assert.equal(buildGraphAttachmentPlan('msg-1', GRAPH_INLINE_ATTACHMENT_LIMIT + 1).mode, 'create_upload_session');
   assert.equal(buildGraphAttachmentPlan('msg-1', GRAPH_UPLOAD_SESSION_LIMIT + 1).mode, 'share_link_only');
 });
+
+test('listGmailHistory consumes all pages, preserves params, deduplicates IDs, and fails closed on page errors or cycles', async () => {
+  const seenUrls: URL[] = [];
+  const twoPageFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    seenUrls.push(u);
+    if (!u.searchParams.has('pageToken')) {
+      return new Response(
+        JSON.stringify({
+          historyId: '300',
+          nextPageToken: 'second',
+          history: [{ messagesAdded: [{ message: { id: 'A' } }, { message: { id: 'dup' } }] }],
+        }),
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        historyId: '305',
+        history: [{ messagesAdded: [{ message: { id: 'dup' } }, { message: { id: 'B' } }] }],
+      }),
+    );
+  }) as typeof fetch;
+
+  const res = await listGmailHistory(twoPageFetch, 'tok', '250');
+  assert.equal(seenUrls.length, 2);
+  for (const u of seenUrls) {
+    assert.equal(u.searchParams.get('startHistoryId'), '250');
+    assert.equal(u.searchParams.get('historyTypes'), 'messageAdded');
+  }
+  assert.equal(seenUrls[0]?.searchParams.get('pageToken'), null);
+  assert.equal(seenUrls[1]?.searchParams.get('pageToken'), 'second');
+  assert.deepEqual(res.messageIds, ['A', 'dup', 'B']);
+  assert.equal(res.nextHistoryId, '305');
+
+  // Regressing numeric historyId on page 2 must not move cursor backward.
+  const regressFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (!u.searchParams.has('pageToken')) {
+      return new Response(JSON.stringify({ historyId: '310', nextPageToken: 'p2', history: [{ messagesAdded: [{ message: { id: 'A' } }] }] }));
+    }
+    return new Response(JSON.stringify({ historyId: '305', history: [{ messagesAdded: [{ message: { id: 'B' } }] }] }));
+  }) as typeof fetch;
+  const regressRes = await listGmailHistory(regressFetch, 'tok', '250');
+  assert.equal(regressRes.nextHistoryId, '310');
+
+  // Later-page failure throws instead of returning a partial cursor.
+  const failPage2Fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (!u.searchParams.has('pageToken')) {
+      return new Response(JSON.stringify({ historyId: '300', nextPageToken: 'second', history: [{ messagesAdded: [{ message: { id: 'A' } }] }] }));
+    }
+    return new Response('Service Unavailable', { status: 503 });
+  }) as typeof fetch;
+  await assert.rejects(() => listGmailHistory(failPage2Fetch, 'tok', '250'), /HTTP 503/);
+
+  // Cyclic nextPageToken throws cleanly.
+  const cycleFetch = (async () =>
+    new Response(JSON.stringify({ historyId: '300', nextPageToken: 'loop', history: [] }))) as typeof fetch;
+  await assert.rejects(() => listGmailHistory(cycleFetch, 'tok', '250'), /loop/i);
+
+  // Whitespace-only nextPageToken fails closed instead of silently advancing the cursor.
+  const blankTokenFetch = (async () =>
+    new Response(JSON.stringify({ historyId: '300', nextPageToken: '   ', history: [] }))) as typeof fetch;
+  await assert.rejects(() => listGmailHistory(blankTokenFetch, 'tok', '250'), /nextPageToken/i);
+
+  // Non-numeric historyId does not overwrite a numeric checkpoint.
+  const nonNumericFetch = (async () =>
+    new Response(JSON.stringify({ historyId: 'not-a-number', history: [] }))) as typeof fetch;
+  const nonNumericRes = await listGmailHistory(nonNumericFetch, 'tok', '250');
+  assert.equal(nonNumericRes.nextHistoryId, '250');
+});
