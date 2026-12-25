@@ -82,23 +82,41 @@ jobs:
           SHORT_SHA: ${{ steps.upstream.outputs.short_sha }}
           NEXT_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
-          BRANCH="chore/bump-assistwen-${SHORT_SHA}"
-          OPEN_PRS="$(gh pr list --head "${BRANCH}" --state open --json number --jq 'length')"
+          BASE_BRANCH="chore/bump-assistwen-${SHORT_SHA}"
+          PR_LIST_JSON="$(gh pr list --state open --limit 200 --json headRefName)"
+          OPEN_PRS="$(printf '%s' "${PR_LIST_JSON}" | node -e '
+            const fs = require("node:fs");
+            const base = process.argv[1];
+            const prs = JSON.parse(fs.readFileSync(0, "utf8"));
+            const matches = prs.filter((p) => {
+              const h = String(p.headRefName || "");
+              return h === base || (h.startsWith(`${base}-r`) && /^[1-9]\d*$/.test(h.slice(base.length + 2)));
+            });
+            process.stdout.write(String(matches.length));
+          ' "${BASE_BRANCH}")"
           if [ "${OPEN_PRS}" -gt 0 ]; then
-            echo "Open PR already exists for ${BRANCH}; skipping push."
+            echo "Open PR already exists for ${BASE_BRANCH}; skipping push."
             exit 0
+          fi
+          EXISTING_REFS="$(git ls-remote origin "refs/heads/${BASE_BRANCH}" "refs/heads/${BASE_BRANCH}-r*" | awk '{print $2}')"
+          BRANCH="${BASE_BRANCH}"
+          if printf '%s\n' "${EXISTING_REFS}" | grep -Fxq "refs/heads/${BRANCH}"; then
+            SUFFIX=2
+            while printf '%s\n' "${EXISTING_REFS}" | grep -Fxq "refs/heads/${BASE_BRANCH}-r${SUFFIX}"; do
+              SUFFIX=$((SUFFIX + 1))
+              if [ "${SUFFIX}" -gt 100 ]; then
+                echo "Too many retained bump branches for ${BASE_BRANCH}; aborting." >&2
+                exit 1
+              fi
+            done
+            BRANCH="${BASE_BRANCH}-r${SUFFIX}"
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "${BRANCH}"
           git add product.lock
           git commit -s -m "chore: bump product.lock to ${NEXT_VERSION} (${SHORT_SHA})"
-          REMOTE_SHA="$(git ls-remote origin "refs/heads/${BRANCH}" | awk '{print $1}')"
-          if [ -n "${REMOTE_SHA}" ]; then
-            git push --force-with-lease="refs/heads/${BRANCH}:${REMOTE_SHA}" origin "HEAD:refs/heads/${BRANCH}"
-          else
-            git push origin "HEAD:refs/heads/${BRANCH}"
-          fi
+          git push origin "HEAD:refs/heads/${BRANCH}"
           gh pr create \
             --base "${DEFAULT_BRANCH}" \
             --title "chore: bump Assistwen to ${NEXT_VERSION} (${SHORT_SHA})" \
