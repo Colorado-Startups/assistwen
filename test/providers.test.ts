@@ -239,4 +239,15 @@ test('listGmailHistory consumes all pages, preserves params, deduplicates IDs, a
   const cycleFetch = (async () =>
     new Response(JSON.stringify({ historyId: '300', nextPageToken: 'loop', history: [] }))) as typeof fetch;
   await assert.rejects(() => listGmailHistory(cycleFetch, 'tok', '250'), /loop/i);
+
+  // Whitespace-only nextPageToken fails closed instead of silently advancing the cursor.
+  const blankTokenFetch = (async () =>
+    new Response(JSON.stringify({ historyId: '300', nextPageToken: '   ', history: [] }))) as typeof fetch;
+  await assert.rejects(() => listGmailHistory(blankTokenFetch, 'tok', '250'), /nextPageToken/i);
+
+  // Non-numeric historyId does not overwrite a numeric checkpoint.
+  const nonNumericFetch = (async () =>
+    new Response(JSON.stringify({ historyId: 'not-a-number', history: [] }))) as typeof fetch;
+  const nonNumericRes = await listGmailHistory(nonNumericFetch, 'tok', '250');
+  assert.equal(nonNumericRes.nextHistoryId, '250');
 });

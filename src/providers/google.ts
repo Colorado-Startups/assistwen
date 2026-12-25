@@ -182,11 +182,12 @@ function googleFetch(
 const MAX_GMAIL_HISTORY_PAGES = 50;
 
 function pickLatestHistoryId(current: string, candidate: string | undefined): string {
-  if (typeof candidate !== 'string') return current;
+  const base = current.trim();
+  if (typeof candidate !== 'string') return base;
   const trimmed = candidate.trim();
-  if (!trimmed) return current;
-  if (/^\d+$/.test(current) && /^\d+$/.test(trimmed)) {
-    return BigInt(trimmed) > BigInt(current) ? trimmed : current;
+  if (!trimmed) return base;
+  if (/^\d+$/.test(base)) {
+    return /^\d+$/.test(trimmed) && BigInt(trimmed) > BigInt(base) ? trimmed : base;
   }
   return trimmed;
 }
@@ -237,7 +238,7 @@ export async function listGmailHistory(
     }
     const nextToken = data.nextPageToken.trim();
     if (!nextToken) {
-      break;
+      throw new Error('Invalid Gmail history nextPageToken');
     }
     if (seenPageTokens.has(nextToken)) {
       throw new Error('Gmail history pagination loop detected');

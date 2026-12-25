@@ -2464,6 +2464,7 @@ test('AssistwenSpire keeps Gmail historyId unchanged on page-2 failure and advan
     spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
   ) as { historyId: string };
   assert.equal(cfgAfterFail.historyId, '250');
+  assert.equal(spire.sql.all<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM messages')[0]!.cnt, 0);
 
   // Once page 2 succeeds, both hist-a and hist-b are ingested and historyId advances to 305.
   failPage2 = false;
