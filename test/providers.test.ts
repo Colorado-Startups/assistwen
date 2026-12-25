@@ -174,7 +174,8 @@ test('Microsoft Graph adapter supports paginated /delta, origin guards, calendar
   await assert.rejects(() => fetchGraphInboxDelta(spoofFetch, 'ms-tok'));
 
   const cal = await fetchGraphCalendarView(goodFetch, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-11T00:00:00Z');
-  assert.equal(cal[0]?.subject, 'Sprint Planning');
+  assert.equal(cal.truncated, false);
+  assert.equal(cal.events[0]?.subject, 'Sprint Planning');
 
   assert.equal(buildGraphAttachmentPlan('msg-1', GRAPH_INLINE_ATTACHMENT_LIMIT).mode, 'inline_file_attachment');
   assert.equal(buildGraphAttachmentPlan('msg-1', GRAPH_INLINE_ATTACHMENT_LIMIT + 1).mode, 'create_upload_session');
@@ -250,4 +251,91 @@ test('listGmailHistory consumes all pages, preserves params, deduplicates IDs, a
     new Response(JSON.stringify({ historyId: 'not-a-number', history: [] }))) as typeof fetch;
   const nonNumericRes = await listGmailHistory(nonNumericFetch, 'tok', '250');
   assert.equal(nonNumericRes.nextHistoryId, '250');
+});
+
+test('fetchGraphCalendarView sends Prefer UTC, normalizes non-UTC timezones, paginates @odata.nextLink, and reports truncation', async () => {
+  const seen: Array<{ url: URL; prefer: string | null }> = [];
+  const makeEvent = (n: number, start: { dateTime: string; timeZone: string }, end: { dateTime: string; timeZone: string }) => ({
+    id: `ev-${n}`,
+    subject: `Meeting ${n}`,
+    showAs: 'busy',
+    start,
+    end,
+  });
+
+  const pagedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const prefer = new Headers(init?.headers).get('Prefer');
+    seen.push({ url, prefer });
+    if (!url.searchParams.has('$skip')) {
+      return new Response(
+        JSON.stringify({
+          value: Array.from({ length: 10 }, (_, idx) =>
+            idx === 0
+              ? makeEvent(1, { dateTime: '2026-12-10T17:00:00.0000000', timeZone: 'UTC' }, { dateTime: '2026-12-10T18:00:00.0000000', timeZone: 'UTC' })
+              : idx === 1
+                ? makeEvent(2, { dateTime: '2026-12-10T10:00:00.0000000', timeZone: 'America/Denver' }, { dateTime: '2026-12-10T11:00:00.0000000', timeZone: 'America/Denver' })
+                : idx === 2
+                  ? makeEvent(3, { dateTime: '2026-07-10T10:00:00', timeZone: 'America/Denver' }, { dateTime: '2026-07-10T11:00:00', timeZone: 'America/Denver' })
+                  : idx === 3
+                    ? makeEvent(4, { dateTime: '2026-12-10T10:00:00.0000000', timeZone: 'Mountain Standard Time' }, { dateTime: '2026-12-10T11:00:00.0000000', timeZone: 'Mountain Standard Time' })
+                    : makeEvent(idx + 1, { dateTime: '2026-12-10T12:00:00.0000000', timeZone: 'UTC' }, { dateTime: '2026-12-10T12:30:00.0000000', timeZone: 'UTC' }),
+          ),
+          '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=10',
+        }),
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        value: Array.from({ length: 5 }, (_, idx) =>
+          makeEvent(11 + idx, { dateTime: '2026-12-11T15:00:00.0000000', timeZone: 'UTC' }, { dateTime: '2026-12-11T15:30:00.0000000', timeZone: 'UTC' }),
+        ),
+      }),
+    );
+  }) as typeof fetch;
+
+  const res = await fetchGraphCalendarView(pagedFetch, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]?.url.searchParams.get('$top'), '100');
+  assert.equal(seen[0]?.prefer, 'outlook.timezone="UTC"');
+  assert.equal(seen[1]?.prefer, 'outlook.timezone="UTC"');
+  assert.equal(res.truncated, false);
+  assert.equal(res.events.length, 15);
+  assert.equal(res.events[0]?.startAt, '2026-12-10T17:00:00.000Z');
+  assert.equal(res.events[1]?.startAt, '2026-12-10T17:00:00.000Z');
+  assert.equal(res.events[2]?.startAt, '2026-07-10T16:00:00.000Z');
+  assert.equal(res.events[3]?.startAt, '2026-12-10T17:00:00.000Z');
+
+  // Hitting maxPages with remaining @odata.nextLink marks truncated = true.
+  let pageCount = 0;
+  const pageCapFetch = (async () => {
+    pageCount += 1;
+    return new Response(
+      JSON.stringify({
+        value: [makeEvent(pageCount, { dateTime: '2026-12-10T17:00:00Z', timeZone: 'UTC' }, { dateTime: '2026-12-10T18:00:00Z', timeZone: 'UTC' })],
+        '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/calendarView?$skip=${pageCount}`,
+      }),
+    );
+  }) as typeof fetch;
+  const pageCapped = await fetchGraphCalendarView(pageCapFetch, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z', { maxPages: 2 });
+  assert.equal(pageCapped.truncated, true);
+  assert.equal(pageCapped.events.length, 2);
+
+  // Hitting maxEvents marks truncated = true.
+  const eventCapped = await fetchGraphCalendarView(pagedFetch, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z', { maxEvents: 5 });
+  assert.equal(eventCapped.truncated, true);
+  assert.equal(eventCapped.events.length, 5);
+
+  // Spoofed, blank, and cyclic @odata.nextLink values fail closed.
+  const spoofNext = (async () =>
+    new Response(JSON.stringify({ value: [], '@odata.nextLink': 'https://evil.example.org/calendarView' }))) as typeof fetch;
+  await assert.rejects(() => fetchGraphCalendarView(spoofNext, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z'));
+
+  const blankNext = (async () =>
+    new Response(JSON.stringify({ value: [], '@odata.nextLink': '   ' }))) as typeof fetch;
+  await assert.rejects(() => fetchGraphCalendarView(blankNext, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z'), /blank/i);
+
+  const cycleNext = (async () =>
+    new Response(JSON.stringify({ value: [], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=loop' }))) as typeof fetch;
+  await assert.rejects(() => fetchGraphCalendarView(cycleNext, 'ms-tok', '2026-12-10T00:00:00Z', '2026-12-17T00:00:00Z'), /loop/i);
 });
