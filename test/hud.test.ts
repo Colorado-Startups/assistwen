@@ -77,6 +77,7 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   assert.match(appJs, /senderFilter/);
   const renderBlock = appJs.slice(appJs.indexOf('function render('), appJs.indexOf('const act ='));
   assert.doesNotMatch(renderBlock, /mountArenaTab/, 'render() must not remount active arena on 1s recall ticks');
+  assert.match(renderBlock, /k\s*!==\s*ck/, 'render() must refresh scrolls/chrono only when selected card changes');
 
   assert.match(canvasJs, /clearRect\(0,\s*0,\s*canvas\.width,\s*canvas\.height\)/);
   assert.match(canvasJs, /238/);

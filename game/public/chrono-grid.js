@@ -243,6 +243,9 @@ export function mountChronoGrid(container, data, callbacks) {
         const root = makeEl(doc, 'section', 'arena-chrono-grid');
         const header = makeEl(doc, 'div', 'pane-head');
         header.append(makeEl(doc, 'h2', '', 'Chrono-Grid Scheduler'));
+        if (data.targetCard) {
+            header.append(makeEl(doc, 'span', 'pill', `Target: ${data.targetCard.subject} (${data.targetCard.fromAddr})`));
+        }
         const controls = makeEl(doc, 'div', 'controls');
         const dayBtn = makeEl(doc, 'button', 'btn-secondary', 'Day View');
         dayBtn.type = 'button';

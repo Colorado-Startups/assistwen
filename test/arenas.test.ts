@@ -530,3 +530,88 @@ test('chrono-grid.js expands UTC-midnight-crossing events across both day column
   assert.equal(model.days[1].events.length, 1);
   assert.equal(model.load.busyMinutes, 120);
 });
+
+test('mountArenaTab tracks current selected hand card dynamically in scrolls and chrono arenas', async () => {
+  const modals = await import(pathToFileURL(path.join(PUBLIC_DIR, 'hud-modals.js')).href);
+  const { container } = createMockDocument();
+  const state = {
+    spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
+    ownerDomain: 'example.com',
+    hand: [
+      { id: 1, message_id: 'm-int', thread_key: 't1', from_addr: 'sam@example.com', subject: 'Internal Standup' },
+      { id: 2, message_id: 'm-ext', thread_key: 't2', from_addr: 'alex@partner.example.org', subject: 'External Deck' },
+    ],
+    events: [],
+    slots: [{ startAt: '2026-12-12T18:00:00Z', endAt: '2026-12-12T18:30:00Z' }],
+    scrolls: [{ file_id: 'sc-1', provider: 'google', name: 'Q4.pdf', shared_external: 0, size_bytes: 1024 }],
+    contacts: [],
+    persona: { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] },
+    deckPurityPct: 100,
+    noiseSenders: [],
+    focusCharters: [],
+    jokers: ['dawn_shield'],
+    queue: [] as Array<{ kind: string; title: string }>,
+    sel: 0,
+    clears: 0,
+    chain: 0,
+    combo: null,
+    tab: 'scrolls' as const,
+    senderFilter: null,
+    demoMode: true,
+    apiError: null,
+    recall: null,
+    timer: null,
+  };
+  const posted: Array<{ path: string; body: { kind?: string; payloadText?: string } }> = [];
+  let waitPost: (() => void) | null = null;
+  const nextPost = () => new Promise<void>((resolve) => { waitPost = resolve; });
+  const hostStub = {
+    post: async (p: string, body: unknown) => {
+      posted.push({ path: p, body: body as { kind?: string; payloadText?: string } });
+      const done = waitPost;
+      waitPost = null;
+      done?.();
+      return null;
+    },
+    setTab: () => {},
+    render: () => {},
+    remount: () => {},
+  };
+
+  try {
+    // Mount Scrolls on internal card: no leak banner.
+    await modals.mountArenaTab('scrolls', container, state, hostStub);
+    assert.doesNotMatch(collectText(container), /External-Recipient Leak Warning/);
+
+    // Switch selection to external card BEFORE clicking Stage: callback reads live card.
+    state.sel = 1;
+    const stageBeforeRemount = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Stage Scroll Proposal')[0];
+    assert.ok(stageBeforeRemount);
+    const p1 = nextPost();
+    stageBeforeRemount.click();
+    await p1;
+    assert.match(posted[0]?.body.payloadText ?? '', /alex@partner\.example\.org/);
+
+    // Remounting Scrolls on external card updates the leak warning banner.
+    await modals.mountArenaTab('scrolls', container, state, hostStub);
+    assert.match(collectText(container), /External-Recipient Leak Warning.*alex@partner\.example\.org/);
+
+    // Chrono-Grid displays target card and uses live selection when proposing a slot.
+    state.sel = 0;
+    await modals.mountArenaTab('chrono', container, state, hostStub);
+    assert.match(collectText(container), /Target: Internal Standup \(sam@example\.com\)/);
+
+    state.sel = 1;
+    const proposeBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Propose Safe Slot')[0];
+    assert.ok(proposeBtn);
+    const p2 = nextPost();
+    proposeBtn.click();
+    await p2;
+    assert.match(posted[1]?.body.payloadText ?? '', /External Deck \(alex@partner\.example\.org\)/);
+
+    await modals.mountArenaTab('chrono', container, state, hostStub);
+    assert.match(collectText(container), /Target: External Deck \(alex@partner\.example\.org\)/);
+  } finally {
+    if (state.timer) clearInterval(state.timer);
+  }
+});
