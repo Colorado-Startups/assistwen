@@ -11,7 +11,7 @@ import {
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
 import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest } from '../../src/attachments/scrolls.ts';
-import { suggestThreeSlots, buildEventProposalFromThread, computeMeetingLoad } from '../../src/calendar/chrono.ts';
+import { DEFAULT_FOCUS_CHARTER, suggestThreeSlots, buildEventProposalFromThread, computeMeetingLoad } from '../../src/calendar/chrono.ts';
 import { rankForClarity, rankProgressFraction } from '../../src/game/assistwen-model.ts';
 
 export interface McpToolAnnotations {
@@ -362,7 +362,7 @@ registerTool('suggest_calendar_slots', {
     return {
       ...slot,
       projectedLoadRatio,
-      overCapWarning: slotDayLoad.overCapWarning || projectedLoadRatio >= 0.7,
+      overCapWarning: slotDayLoad.overCapWarning || projectedLoadRatio >= DEFAULT_FOCUS_CHARTER.meetingCapRatio,
     };
   });
   return { slots, load };
@@ -395,7 +395,10 @@ registerTool('propose_calendar_slots', {
   const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
   const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
   const extraAttendees = Array.isArray(args['extraAttendees'])
-    ? args['extraAttendees'].filter((x): x is string => typeof x === 'string')
+    ? args['extraAttendees']
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.replace(/[\r\n]/g, ' ').trim())
+        .filter(Boolean)
     : undefined;
   const events = loadCalendarEventsForWindow(sql, winStartIso, winEndIso);
   const load = computeMeetingLoad(events, winStartIso.slice(0, 10));

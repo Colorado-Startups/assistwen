@@ -2227,7 +2227,7 @@ test('MCP suggest_calendar_slots stays read-only and propose_calendar_slots stag
   const stagedRaw = await callTool(fullToken, 'propose_calendar_slots', {
     subject: 'Re: Q4 Sync',
     fromAddr: 'guest@example.org',
-    extraAttendees: ['legal@example.org'],
+    extraAttendees: ['legal@example.org\r\nInjected: bad'],
     ownerAddr: 'owner@example.com',
     windowStart: '2026-12-15T15:00:00Z',
     windowEnd: '2026-12-15T23:00:00Z',
@@ -2245,7 +2245,7 @@ test('MCP suggest_calendar_slots stays read-only and propose_calendar_slots stag
   assert.equal(staged.proposal.startAt, picked.startAt);
   assert.equal(staged.proposal.endAt, picked.endAt);
   assert.equal(staged.proposal.title, 'Q4 Sync');
-  assert.deepEqual(staged.proposal.attendees, ['guest@example.org', 'legal@example.org', 'owner@example.com']);
+  assert.deepEqual(staged.proposal.attendees, ['guest@example.org', 'legal@example.org  injected: bad', 'owner@example.com']);
   assert.equal(approvalCount(), 1);
   const row = spire.sql.all<{ kind: string; payload_text: string; digest_sha256: string }>(
     'SELECT kind, payload_text, digest_sha256 FROM approval_queue WHERE id = ?',
@@ -2255,7 +2255,7 @@ test('MCP suggest_calendar_slots stays read-only and propose_calendar_slots stag
   assert.equal(row.digest_sha256, staged.digestSha256);
   assert.equal(
     row.payload_text,
-    `Event: Q4 Sync\nWhen: ${picked.startAt} to ${picked.endAt}\nAttendees: guest@example.org, legal@example.org, owner@example.com`,
+    `Event: Q4 Sync\nWhen: ${picked.startAt} to ${picked.endAt}\nAttendees: guest@example.org, legal@example.org  injected: bad, owner@example.com`,
   );
 
   // 6) Under-cap day stages explicitly selected slot without requiring allowOverCap.
