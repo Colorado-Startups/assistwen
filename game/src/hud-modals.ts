@@ -233,7 +233,7 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
       host,
       'calendar',
       `Invite: ${formatSlotLabel(S.slots[0].startAt, S.slots[0].endAt)}`,
-      `${cur?.subject ?? 'Focus'} @ ${S.slots[0].startAt}`,
+      `${cur?.subject ?? 'Focus'}${cur?.from_addr ? ` (${cur.from_addr})` : ''} @ ${S.slots[0].startAt}`,
       'Time-Turner',
       40,
       2,
@@ -245,7 +245,7 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
       host,
       'scroll',
       `Attach ${S.scrolls[0].name}`,
-      `Scroll ${S.scrolls[0].name}`,
+      `Scroll ${S.scrolls[0].provider}:${S.scrolls[0].file_id ?? S.scrolls[0].name} for ${cur?.from_addr ?? 'draft'}`,
       'Scroll Binder',
       25,
       1.5,
@@ -292,25 +292,34 @@ export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): 
 
 export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S: ArenaHostState, host: ArenaHostApi): Promise<void> {
   if (!mount || tab === 'hand') return;
-  const cur = visibleHandCards(S)[S.sel];
+  const curCard = () => visibleHandCards(S)[S.sel];
+  const cur = curCard();
   if (tab === 'chrono') {
     const { mountChronoGrid } = await import('./chrono-grid.js');
     mountChronoGrid(
       mount,
-      { events: S.events, slots: S.slots, focusCharters: S.focusCharters, ownerDomain: S.ownerDomain },
       {
-        onProposeSlot: (s) =>
+        events: S.events,
+        slots: S.slots,
+        focusCharters: S.focusCharters,
+        ownerDomain: S.ownerDomain,
+        ...(cur ? { targetCard: { subject: cur.subject, fromAddr: cur.from_addr } } : {}),
+      },
+      {
+        onProposeSlot: (s) => {
+          const card = curCard();
           void queueAction(
             S,
             host,
             'calendar',
             `Schedule: ${formatSlotLabel(s.startAt, s.endAt)}`,
-            `${cur?.subject ?? 'Focus'} @ ${s.startAt}`,
+            `${card?.subject ?? 'Focus'}${card?.from_addr ? ` (${card.from_addr})` : ''} @ ${s.startAt}`,
             'Time-Turner',
             40,
             2,
             'chrono',
-          ),
+          );
+        },
         onProtectFocus: (id) => {
           const prev = S.focusCharters;
           S.focusCharters = prev.map((c) => (c.id === id ? { ...c, protected: !c.protected } : c));
@@ -425,18 +434,20 @@ export async function mountArenaTab(tab: ArenaTab, mount: HTMLElement | null, S:
       mount,
       { scrolls: S.scrolls, recipients: cur ? [cur.from_addr] : [], ownerDomain: S.ownerDomain },
       {
-        onAttachScroll: (sc) =>
+        onAttachScroll: (sc) => {
+          const card = curCard();
           void queueAction(
             S,
             host,
             'scroll',
             `Attach ${sc.name}`,
-            `Scroll ${sc.provider}:${sc.file_id ?? sc.fileId ?? sc.name} for ${cur?.from_addr ?? 'draft'}`,
+            `Scroll ${sc.provider}:${sc.file_id ?? sc.fileId ?? sc.name} for ${card?.from_addr ?? 'draft'}`,
             'Scroll Binder',
             25,
             1.5,
             'scroll',
-          ),
+          );
+        },
       },
     );
   }

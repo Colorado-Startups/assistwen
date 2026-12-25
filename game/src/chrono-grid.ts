@@ -41,6 +41,7 @@ export interface ChronoGridData {
   readonly workMinutes?: number;
   readonly ownerDomain?: string;
   readonly viewMode?: 'day' | 'week';
+  readonly targetCard?: { readonly subject: string; readonly fromAddr: string };
 }
 
 export interface ChronoGridCallbacks {
@@ -382,6 +383,11 @@ export function mountChronoGrid(
 
     const header = makeEl(doc, 'div', 'pane-head');
     header.append(makeEl(doc, 'h2', '', 'Chrono-Grid Scheduler'));
+    if (data.targetCard) {
+      header.append(
+        makeEl(doc, 'span', 'pill', `Target: ${data.targetCard.subject} (${data.targetCard.fromAddr})`),
+      );
+    }
 
     const controls = makeEl(doc, 'div', 'controls');
     const dayBtn = makeEl(doc, 'button', 'btn-secondary', 'Day View');
