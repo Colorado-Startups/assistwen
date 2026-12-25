@@ -2285,3 +2285,95 @@ test('MCP suggest_calendar_slots stays read-only and propose_calendar_slots stag
   assert.equal(underCapStage.proposal.startAt, underCapSuggest.slots[1]!.startAt);
   assert.equal(approvalCount(), 2);
 });
+
+test('OAuth DCR rejects registration #33 with HTTP 429 and preserves existing paired clients', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx, {});
+  const env = makeEnv(spire);
+
+  let firstClientId = '';
+  for (let i = 1; i <= 32; i += 1) {
+    const res = await worker.fetch(
+      new Request('https://spire.example.com/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          redirect_uris: ['http://127.0.0.1:4557/callback'],
+          client_name: `Paired Client ${i}`,
+        }),
+      }),
+      env,
+    );
+    assert.equal(res.status, 201, `expected 201 for client ${i}`);
+    const body = (await res.json()) as { client_id: string };
+    if (i === 1) firstClientId = body.client_id;
+  }
+
+  const overflowRes = await worker.fetch(
+    new Request('https://spire.example.com/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: ['http://127.0.0.1:4557/callback'],
+        client_name: 'Overflow Client 33',
+      }),
+    }),
+    env,
+  );
+  assert.equal(overflowRes.status, 429);
+  const overflowBody = (await overflowRes.json()) as { error: string };
+  assert.equal(overflowBody.error, 'too_many_requests');
+
+  const countRow = spire.sql.all<{ cnt: number }>(
+    "SELECT COUNT(*) AS cnt FROM meta WHERE key LIKE 'oauth_client:%'",
+  )[0]!;
+  assert.equal(countRow.cnt, 32);
+
+  // Updating an existing client ID succeeds at capacity without eviction.
+  const existingClient = spire.getDcrClient(firstClientId);
+  assert.ok(existingClient);
+  spire.saveDcrClient({ ...existingClient, clientName: 'Paired Client 1 Updated' });
+  assert.equal(spire.getDcrClient(firstClientId)?.clientName, 'Paired Client 1 Updated');
+
+  // Client #1 can still complete /authorize + /token exchange cleanly.
+  const verifier = 'dcr_cap_verifier_abcdefghijklmnopqrstuvwxyz_0123456789';
+  const challenge = await computePkceChallenge(verifier);
+  const authRes = await worker.fetch(
+    new Request('https://spire.example.com/authorize', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.MCP_BEARER_TOKEN}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        clientId: firstClientId,
+        redirectUri: 'http://127.0.0.1:4557/callback',
+        codeChallenge: challenge,
+        scope: 'assistwen:read',
+      }),
+    }),
+    env,
+  );
+  assert.equal(authRes.status, 200);
+  const { code } = (await authRes.json()) as { code: string };
+  const tokRes = await worker.fetch(
+    new Request('https://spire.example.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: firstClientId,
+        redirect_uri: 'http://127.0.0.1:4557/callback',
+        code_verifier: verifier,
+      }).toString(),
+    }),
+    env,
+  );
+  assert.equal(tokRes.status, 200);
+  const tokBody = (await tokRes.json()) as { token_type: string; scope: string; access_token: string };
+  assert.equal(tokBody.token_type, 'Bearer');
+  assert.equal(tokBody.scope, 'assistwen:read');
+  assert.ok(tokBody.access_token.length > 10);
+});
