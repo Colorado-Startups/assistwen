@@ -7,6 +7,6 @@
 ## Verification
 - [ ] `npm run typecheck && npm test`
 - [ ] `node tools/check-dashes.ts`
-- [ ] Visual docs / wiki updated if behavior or structure changed
+- [ ] Visual docs updated if behavior or structure changed
 
 Agent-helped: yes/no

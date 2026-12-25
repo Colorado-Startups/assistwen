@@ -17,10 +17,6 @@
         {
           "glob": "CLAUDE.md",
           "why": "pointer to AGENTS.md for coding agents"
-        },
-        {
-          "glob": "docs/wiki/**",
-          "why": "mirrored GitHub Wiki pages"
         }
       ],
       "agent_docs": [
@@ -115,6 +111,16 @@
             "src/attachments/",
             "worker/src/mcp.ts",
             "test/connect-ai.test.ts"
+          ]
+        },
+        {
+          "doc": "docs/**",
+          "area": [
+            "src/",
+            "worker/",
+            "game/",
+            "plugin/",
+            "tools/"
           ]
         },
         {

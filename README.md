@@ -30,7 +30,7 @@ flowchart LR
 | **CLI Binaries** | [`bin/`](bin/) | CLI entrypoints for buyer vault setup, IMAP/Edge sync, and stdio MCP | [`bin/assistwen-setup.ts`](bin/assistwen-setup.ts), [`bin/assistwen-sync.ts`](bin/assistwen-sync.ts), [`bin/assistwen-mcp.ts`](bin/assistwen-mcp.ts) |
 | **Vault Starter** | [`templates/`](templates/) | Zero-mail GitHub Vault template (`product.lock`, `bump.yml`, `rules.json`, persona files) | [`templates/buyer-vault/README.md`](templates/buyer-vault/README.md) |
 | **AI Client Bundle** | [`plugin/`](plugin/) | Portable AI Desktop App skill bundle, `server.json`, and connector configs for 13+ clients | [`plugin/README.md`](plugin/README.md), [`plugin/plugin.json`](plugin/plugin.json) |
-| **Coaches & Docs** | [`coaches/`](coaches/), [`docs/wiki/`](docs/wiki/) | Email Responder & Legal Strategist coach frameworks and architecture wiki | [`coaches/email-responder.md`](coaches/email-responder.md), [`docs/wiki/Home.md`](docs/wiki/Home.md) |
+| **Coaches & Docs** | [`coaches/`](coaches/), [`docs/`](docs/) | Email Responder & Legal Strategist coach frameworks and consolidated architecture docs | [`coaches/email-responder.md`](coaches/email-responder.md), [`docs/README.md`](docs/README.md) |
 | **Quality & Tests** | [`test/`](test/), [`tools/`](tools/), [`quality/`](quality/) | Node 26 unit/privacy/MCP tests, dash hygiene check, Quality Speed & Consumption config | [`test/privacy.test.ts`](test/privacy.test.ts), [`tools/check-dashes.ts`](tools/check-dashes.ts), [`quality/config.json`](quality/config.json) |
 
 ## Governance & Links
@@ -39,8 +39,8 @@ flowchart LR
 |---|---|
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Issues & Quick Fixes** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
-| **Visual Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) ([`docs/wiki/Home.md`](docs/wiki/Home.md)) |
-| **Next-Session Handoff** | [Build, release and verification gates](docs/wiki/Next-Session-Build-and-Dogfood.md): version defect, publication, directories and unproven dogfood acceptance |
+| **Documentation Hub** | [`docs/README.md`](docs/README.md) |
+| **Next-Session Handoff** | [Build, release and verification gates](docs/release-and-troubleshooting.md): version defect, publication, directories and unproven dogfood acceptance |
 | **Store Companion** | Private Mac & Microsoft Store Tauri 2 app in `Colorado-Startups/assistwen-app` |
 | **Security & Marks** | [`SECURITY.md`](SECURITY.md), [`THREAT-MODEL.md`](THREAT-MODEL.md), [`TRADEMARKS.md`](TRADEMARKS.md) |
 
