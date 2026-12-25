@@ -14,6 +14,6 @@ flowchart LR
 | File | Purpose |
 |---|---|
 | `plugin.json` | Plugin manifest and read+propose `/mcp` contract |
-| `SKILL.md` | Unified `agentskills.io` skill covering all 11 `/mcp` tools, `annotations`, and Wax Seal safety |
+| `SKILL.md` | Unified `agentskills.io` skill covering all 12 `/mcp` tools, `annotations`, and Wax Seal safety |
 | `skills/assistwen-triage/SKILL.md` | 5-card Intent Hand Inbox Zero, contact priority, and `propose_reply` Wax Seal workflow |
-| `skills/assistwen-calendar/SKILL.md` | Chrono Calendar 70% load cap (`propose_calendar_slots`) and Drive Scroll (`suggest_scrolls`) leak checks |
+| `skills/assistwen-calendar/SKILL.md` | Read-only slot/load discovery (`suggest_calendar_slots`), selected-slot staging (`propose_calendar_slots`), and Drive Scroll (`suggest_scrolls`) leak checks |

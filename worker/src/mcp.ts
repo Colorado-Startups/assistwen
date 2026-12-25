@@ -11,7 +11,7 @@ import {
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
 import { rankScrollCandidates, detectExternalRecipientLeak, type ScrollManifest } from '../../src/attachments/scrolls.ts';
-import { suggestThreeSlots, buildEventProposalFromThread } from '../../src/calendar/chrono.ts';
+import { suggestThreeSlots, buildEventProposalFromThread, computeMeetingLoad } from '../../src/calendar/chrono.ts';
 import { rankForClarity, rankProgressFraction } from '../../src/game/assistwen-model.ts';
 
 export interface McpToolAnnotations {
@@ -313,33 +313,16 @@ registerTool('propose_reply', {
   };
 });
 
-registerTool('propose_calendar_slots', {
-  description: 'Suggest 3 conflict-free Chrono Calendar slots and stage a plain-text meeting proposal.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      subject: { type: 'string' },
-      fromAddr: { type: 'string' },
-      ownerAddr: { type: 'string' },
-      windowStart: { type: 'string' },
-      windowEnd: { type: 'string' },
-      durationMinutes: { type: 'number' },
-    },
-    required: ['subject', 'fromAddr', 'ownerAddr', 'windowStart', 'windowEnd'],
-  },
-  annotations: PROPOSE_ANNOTATIONS,
-}, async (sql, args) => {
-  const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
-  const fromAddr = (typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '').replace(/[\r\n]/g, ' ').trim();
-  const ownerAddr = (typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '').replace(/[\r\n]/g, ' ').trim();
-  const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
-  const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
-  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+function loadCalendarEventsForWindow(
+  sql: Sql,
+  winStartIso: string,
+  winEndIso: string,
+): Array<{ startAt: string; endAt: string; busyStatus: string }> {
   // Widen SQL prefilter +/-24h in case legacy rows carry offsets, then normalize all instants to UTC before overlap math.
   const padStart = new Date(Date.parse(winStartIso) - 86_400_000).toISOString();
   const padEnd = new Date(Date.parse(winEndIso) + 86_400_000).toISOString();
   const rows = listCalendarWindow(sql, padStart, padEnd);
-  const events = rows
+  return rows
     .map((r) => {
       const sMs = Date.parse(String(r['start_at']));
       const eMs = Date.parse(String(r['end_at']));
@@ -351,21 +334,125 @@ registerTool('propose_calendar_slots', {
       };
     })
     .filter((ev): ev is { startAt: string; endAt: string; busyStatus: string } => ev !== null);
+}
 
+registerTool('suggest_calendar_slots', {
+  description: 'Read-only Chrono Calendar slot discovery and daily 70% load assessment without staging approvals.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      windowStart: { type: 'string' },
+      windowEnd: { type: 'string' },
+      durationMinutes: { type: 'number' },
+    },
+    required: ['windowStart', 'windowEnd'],
+  },
+  annotations: READ_ONLY_ANNOTATIONS,
+}, (sql, args) => {
+  const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
+  const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
+  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+  const events = loadCalendarEventsForWindow(sql, winStartIso, winEndIso);
+  const rawSlots = suggestThreeSlots(events, winStartIso, winEndIso, duration);
+  const load = computeMeetingLoad(events, winStartIso.slice(0, 10));
+  const slots = rawSlots.map((slot) => {
+    const slotDayLoad = computeMeetingLoad(events, slot.startAt.slice(0, 10));
+    const slotMins = Math.round((Date.parse(slot.endAt) - Date.parse(slot.startAt)) / 60_000);
+    const projectedLoadRatio = Number(((slotDayLoad.busyMinutes + slotMins) / slotDayLoad.workMinutes).toFixed(4));
+    return {
+      ...slot,
+      projectedLoadRatio,
+      overCapWarning: slotDayLoad.overCapWarning || projectedLoadRatio >= 0.7,
+    };
+  });
+  return { slots, load };
+});
+
+registerTool('propose_calendar_slots', {
+  description: 'Stage an explicitly selected conflict-free Chrono Calendar slot into approval_queue after load review.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      subject: { type: 'string' },
+      fromAddr: { type: 'string' },
+      ownerAddr: { type: 'string' },
+      windowStart: { type: 'string' },
+      windowEnd: { type: 'string' },
+      durationMinutes: { type: 'number' },
+      selectedSlotStart: { type: 'string' },
+      selectedSlotId: { type: 'string' },
+      allowOverCap: { type: 'boolean' },
+      extraAttendees: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['subject', 'fromAddr', 'ownerAddr', 'windowStart', 'windowEnd'],
+  },
+  annotations: PROPOSE_ANNOTATIONS,
+}, async (sql, args) => {
+  const subject = (typeof args['subject'] === 'string' ? args['subject'] : '').replace(/[\r\n]/g, ' ').trim();
+  const fromAddr = (typeof args['fromAddr'] === 'string' ? args['fromAddr'] : '').replace(/[\r\n]/g, ' ').trim();
+  const ownerAddr = (typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '').replace(/[\r\n]/g, ' ').trim();
+  const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
+  const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
+  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+  const extraAttendees = Array.isArray(args['extraAttendees'])
+    ? args['extraAttendees'].filter((x): x is string => typeof x === 'string')
+    : undefined;
+  const events = loadCalendarEventsForWindow(sql, winStartIso, winEndIso);
+  const load = computeMeetingLoad(events, winStartIso.slice(0, 10));
   const slots = suggestThreeSlots(events, winStartIso, winEndIso, duration);
-  if (slots.length === 0) return { slots: [], proposal: null };
+  if (slots.length === 0) {
+    return { staged: false, reason: 'no_open_slots', slots: [], load, proposal: null };
+  }
+
+  const rawSelectedStart = typeof args['selectedSlotStart'] === 'string' ? args['selectedSlotStart'].trim() : '';
+  const rawSelectedId = typeof args['selectedSlotId'] === 'string' ? args['selectedSlotId'].trim() : '';
+  if (!rawSelectedStart && !rawSelectedId) {
+    return { staged: false, reason: 'selection_required', slots, load, proposal: null };
+  }
+
+  const selectedStartIso = rawSelectedStart ? toUtcIso(rawSelectedStart) : '';
+  const matchedSlot = slots.find((slot) => {
+    if (rawSelectedId && slot.id !== rawSelectedId) return false;
+    if (selectedStartIso && slot.startAt !== selectedStartIso) return false;
+    return true;
+  });
+  if (!matchedSlot) {
+    throw new Error('Selected slot is not available in the requested window');
+  }
+
   const proposal = buildEventProposalFromThread({
     subject,
     fromAddr,
+    ...(extraAttendees ? { extraAttendees } : {}),
     ownerAddr,
-    slot: slots[0]!,
+    slot: matchedSlot,
     existingDayEvents: events,
   });
+  if (proposal.overCapWarning && args['allowOverCap'] !== true) {
+    return {
+      staged: false,
+      reason: 'over_cap_review_required',
+      slots,
+      load,
+      proposal,
+      overCapWarning: true,
+    };
+  }
+
   const id = `cal_${crypto.randomUUID()}`;
   const payloadText = `Event: ${proposal.title}\nWhen: ${proposal.startAt} to ${proposal.endAt}\nAttendees: ${proposal.attendees.join(', ')}`;
   const digestSha256 = await sha256Hex(payloadText);
   enqueueApproval(sql, { id, kind: 'calendar', title: proposal.title, payloadText, digestSha256 });
-  return { id, slots, proposal, state: 'pending', digestSha256 };
+  return {
+    id,
+    staged: true,
+    slots,
+    selectedSlot: matchedSlot,
+    proposal,
+    state: 'pending',
+    digestSha256,
+    requiresOwnerApproval: true,
+  };
 });
 
 registerTool('suggest_scrolls', {

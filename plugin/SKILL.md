@@ -17,7 +17,7 @@ Assistwen is an open-source Hero Agent from Colorado Startups. It runs in your o
 ```mermaid
 flowchart LR
   AI["13+ AI Desktop Surfaces"] -->|"OAuth 2.1 DCR + PKCE (/mcp)"| MCP["Assistwen Read + Propose MCP"]
-  MCP --> RO["Read Tools (search, fetch, hand, thread, history, scrolls, spire, approvals)"]
+  MCP --> RO["Read Tools (search, fetch, hand, thread, history, slots, scrolls, spire, approvals)"]
   MCP --> PR["Propose Tools (propose_reply, propose_calendar_slots)"]
   PR -->|"Owner Click Required"| WS["Wax Seal + 10s Recall"]
 ```
@@ -32,11 +32,12 @@ flowchart LR
 | `sender_history` | `true` | `false` | Chronological correspondence history for one email address |
 | `get_thread` | `true` | `false` | Full chronological plain-text conversation for a `threadKey` |
 | `list_hand` | `true` | `false` | Up to 5 priority inbox items awaiting triage or reply |
+| `suggest_calendar_slots` | `true` | `false` | Read-only 3 conflict-free Chrono Calendar slots and 70% load assessment (zero approval rows) |
 | `suggest_scrolls` | `true` | `false` | Ranked Drive Scroll manifests with external-recipient leak checks |
 | `spire_status` | `true` | `false` | Mirror Spire Clarity XP, Light Rank, and Accuracy Shield status |
 | `list_approvals` | `true` | `false` | Pending Wax Seal items awaiting explicit owner confirmation |
 | `propose_reply` | `false` | `false` | Stage a plain-text reply draft into `approval_queue` (zero auto-send) |
-| `propose_calendar_slots` | `false` | `false` | Suggest 3 conflict-free Chrono Calendar slots and stage a proposal |
+| `propose_calendar_slots` | `false` | `false` | Stage an explicitly selected Chrono Calendar slot into `approval_queue` after load review |
 
 ## Guardrails and Companion Workflows
 
