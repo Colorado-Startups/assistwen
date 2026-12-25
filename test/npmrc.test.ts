@@ -49,10 +49,22 @@ test('npm ci skips fixture lifecycle scripts when root .npmrc is present', () =>
       2,
     );
 
+    const emptyUserNpmrc = path.join(tmp, 'empty-user.npmrc');
+    const emptyGlobalNpmrc = path.join(tmp, 'empty-global.npmrc');
+    fs.writeFileSync(emptyUserNpmrc, '', 'utf8');
+    fs.writeFileSync(emptyGlobalNpmrc, '', 'utf8');
+
     const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, npm_config_cache: path.join(tmp, '.npm-cache') };
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      npm_config_cache: path.join(tmp, '.npm-cache'),
+      npm_config_userconfig: emptyUserNpmrc,
+      npm_config_globalconfig: emptyGlobalNpmrc,
+    };
     delete childEnv['npm_config_ignore_scripts'];
     delete childEnv['NPM_CONFIG_IGNORE_SCRIPTS'];
+    delete childEnv['NPM_CONFIG_USERCONFIG'];
+    delete childEnv['NPM_CONFIG_GLOBALCONFIG'];
 
     const withoutDir = path.join(tmp, 'without-npmrc');
     fs.mkdirSync(withoutDir, { recursive: true });
