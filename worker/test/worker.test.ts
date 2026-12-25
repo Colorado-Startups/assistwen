@@ -176,7 +176,7 @@ test('AssistwenSpire rejects WebSocket hijack on /health, enforces signed GET /l
   assert.equal(preserved.thread_key, 'roadmap proposal');
 });
 
-test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlocks /mcp, all 11 tools + annotations work, and /link/decide validates states', async () => {
+test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlocks /mcp, all 12 tools + annotations work, and /link/decide validates states', async () => {
   const ctx = createMemoryDurableContext();
   const spire = new AssistwenSpire(ctx);
   const env = makeEnv(spire);
@@ -590,7 +590,7 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
       }>;
     };
   };
-  assert.equal(listRes.result.tools.length, 11);
+  assert.equal(listRes.result.tools.length, 12);
   for (const tool of listRes.result.tools) {
     assert.ok(tool.annotations, `${tool.name} should include MCP annotations`);
     assert.equal(tool.annotations.destructiveHint, false);
@@ -651,8 +651,9 @@ test('Public OAuth 2.1 DCR -> GET/POST /authorize (HTML/302/JSON) -> /token unlo
       },
     })
   ).json()) as { result: { content: Array<{ text: string }> } };
-  const calData = JSON.parse(calOnlyConflict.result.content[0]!.text) as { slots: unknown[] };
+  const calData = JSON.parse(calOnlyConflict.result.content[0]!.text) as { slots: unknown[]; staged?: boolean };
   assert.equal(calData.slots.length, 0);
+  assert.equal(calData.staged, false);
 
   const batchRes = await callMcp([
     { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 99 } },
@@ -2099,4 +2100,188 @@ test('MCP search returns row-qualified ids so fetch preserves searched body when
   const batchArr = batchOut.json as unknown as Array<{ id: number; result?: Record<string, unknown>; error?: { code: number } }>;
   assert.equal(batchArr[0]?.result?.['protocolVersion'], '2025-11-25');
   assert.equal(batchArr[1]?.error?.code, -32022);
+});
+
+test('MCP suggest_calendar_slots stays read-only and propose_calendar_slots stages only explicitly selected slots after load review', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx, {});
+  const env = makeEnv(spire);
+  const readToken = await issueScopedToken(env, 'assistwen:read');
+  const fullToken = await issueScopedToken(env, 'assistwen:read assistwen:propose');
+
+  // Seed 5.5 hours of busy time (330m / 480m = 68.75%): a 30m slot crosses the 70% cap (360m / 480m = 75%).
+  const ts = String(Math.floor(Date.now() / 1000));
+  const seedBody = JSON.stringify({
+    accountId: 'google:owner@example.com',
+    address: 'owner@example.com',
+    provider: 'google',
+    messages: [],
+    events: [
+      {
+        eventUid: 'ev-heavy-1',
+        provider: 'google',
+        title: 'Heavy Block',
+        startAt: '2026-12-15T15:00:00Z',
+        endAt: '2026-12-15T20:30:00Z',
+        tz: 'UTC',
+        busyStatus: 'busy',
+      },
+    ],
+  });
+  const seedRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: {
+        'x-assistwen-ts': ts,
+        'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, seedBody),
+      },
+      body: seedBody,
+    }),
+    env,
+  );
+  assert.equal(seedRes.status, 200);
+
+  const callTool = async (token: string, name: string, args: Record<string, unknown>) => {
+    const res = await worker.fetch(
+      new Request('https://spire.example.com/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+  };
+  const approvalCount = () =>
+    spire.sql.all<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM approval_queue')[0]!.cnt;
+
+  // 1) Read-only discovery succeeds with assistwen:read, reports overCapWarning, writes 0 approval rows.
+  const suggestRaw = await callTool(readToken, 'suggest_calendar_slots', {
+    windowStart: '2026-12-15T15:00:00Z',
+    windowEnd: '2026-12-15T23:00:00Z',
+    durationMinutes: 30,
+  });
+  const suggested = JSON.parse(suggestRaw.result!.content![0]!.text!) as {
+    slots: Array<{ id: string; startAt: string; endAt: string; overCapWarning: boolean }>;
+    load: { busyMinutes: number; overCapWarning: boolean };
+  };
+  assert.equal(suggested.load.busyMinutes, 330);
+  assert.equal(suggested.slots.length, 3);
+  assert.equal(suggested.slots[1]!.overCapWarning, true);
+  assert.equal(approvalCount(), 0);
+
+  // 2) Calling propose_calendar_slots without explicit selection returns selection_required and writes 0 rows.
+  const noSelRaw = await callTool(fullToken, 'propose_calendar_slots', {
+    subject: 'Q4 Sync',
+    fromAddr: 'guest@example.org',
+    ownerAddr: 'owner@example.com',
+    windowStart: '2026-12-15T15:00:00Z',
+    windowEnd: '2026-12-15T23:00:00Z',
+    durationMinutes: 30,
+  });
+  const noSel = JSON.parse(noSelRaw.result!.content![0]!.text!) as { staged: boolean; reason: string };
+  assert.equal(noSel.staged, false);
+  assert.equal(noSel.reason, 'selection_required');
+  assert.equal(approvalCount(), 0);
+
+  // 3) Over-cap selection without allowOverCap: true returns over_cap_review_required and writes 0 rows.
+  const picked = suggested.slots[1]!;
+  const overCapRaw = await callTool(fullToken, 'propose_calendar_slots', {
+    subject: 'Q4 Sync',
+    fromAddr: 'guest@example.org',
+    ownerAddr: 'owner@example.com',
+    windowStart: '2026-12-15T15:00:00Z',
+    windowEnd: '2026-12-15T23:00:00Z',
+    durationMinutes: 30,
+    selectedSlotStart: picked.startAt,
+  });
+  const overCap = JSON.parse(overCapRaw.result!.content![0]!.text!) as {
+    staged: boolean;
+    reason: string;
+    overCapWarning: boolean;
+  };
+  assert.equal(overCap.staged, false);
+  assert.equal(overCap.reason, 'over_cap_review_required');
+  assert.equal(overCap.overCapWarning, true);
+  assert.equal(approvalCount(), 0);
+
+  // 4) Non-candidate slot selection fails without writing rows.
+  const badSlotRaw = await callTool(fullToken, 'propose_calendar_slots', {
+    subject: 'Q4 Sync',
+    fromAddr: 'guest@example.org',
+    ownerAddr: 'owner@example.com',
+    windowStart: '2026-12-15T15:00:00Z',
+    windowEnd: '2026-12-15T23:00:00Z',
+    durationMinutes: 30,
+    selectedSlotStart: '2026-12-15T16:00:00Z',
+    allowOverCap: true,
+  });
+  assert.equal(badSlotRaw.result?.isError, true);
+  assert.equal(approvalCount(), 0);
+
+  // 5) Accepted explicit over-cap selection stages exactly 1 row matching slots[1].
+  const stagedRaw = await callTool(fullToken, 'propose_calendar_slots', {
+    subject: 'Re: Q4 Sync',
+    fromAddr: 'guest@example.org',
+    extraAttendees: ['legal@example.org\r\nInjected: bad'],
+    ownerAddr: 'owner@example.com',
+    windowStart: '2026-12-15T15:00:00Z',
+    windowEnd: '2026-12-15T23:00:00Z',
+    durationMinutes: 30,
+    selectedSlotStart: picked.startAt,
+    allowOverCap: true,
+  });
+  const staged = JSON.parse(stagedRaw.result!.content![0]!.text!) as {
+    id: string;
+    staged: boolean;
+    digestSha256: string;
+    proposal: { startAt: string; endAt: string; title: string; attendees: string[] };
+  };
+  assert.equal(staged.staged, true);
+  assert.equal(staged.proposal.startAt, picked.startAt);
+  assert.equal(staged.proposal.endAt, picked.endAt);
+  assert.equal(staged.proposal.title, 'Q4 Sync');
+  assert.deepEqual(staged.proposal.attendees, ['guest@example.org', 'legal@example.org  injected: bad', 'owner@example.com']);
+  assert.equal(approvalCount(), 1);
+  const row = spire.sql.all<{ kind: string; payload_text: string; digest_sha256: string }>(
+    'SELECT kind, payload_text, digest_sha256 FROM approval_queue WHERE id = ?',
+    staged.id,
+  )[0]!;
+  assert.equal(row.kind, 'calendar');
+  assert.equal(row.digest_sha256, staged.digestSha256);
+  assert.equal(
+    row.payload_text,
+    `Event: Q4 Sync\nWhen: ${picked.startAt} to ${picked.endAt}\nAttendees: guest@example.org, legal@example.org  injected: bad, owner@example.com`,
+  );
+
+  // 6) Under-cap day stages explicitly selected slot without requiring allowOverCap.
+  const underCapSuggestRaw = await callTool(readToken, 'suggest_calendar_slots', {
+    windowStart: '2026-12-16T15:00:00Z',
+    windowEnd: '2026-12-16T23:00:00Z',
+    durationMinutes: 30,
+  });
+  const underCapSuggest = JSON.parse(underCapSuggestRaw.result!.content![0]!.text!) as {
+    slots: Array<{ id: string; startAt: string; endAt: string; overCapWarning: boolean }>;
+  };
+  assert.equal(underCapSuggest.slots[1]!.overCapWarning, false);
+  const underCapStageRaw = await callTool(fullToken, 'propose_calendar_slots', {
+    subject: 'Followup',
+    fromAddr: 'peer@example.org',
+    ownerAddr: 'owner@example.com',
+    windowStart: '2026-12-16T15:00:00Z',
+    windowEnd: '2026-12-16T23:00:00Z',
+    durationMinutes: 30,
+    selectedSlotId: underCapSuggest.slots[1]!.id,
+  });
+  const underCapStage = JSON.parse(underCapStageRaw.result!.content![0]!.text!) as {
+    staged: boolean;
+    proposal: { startAt: string };
+  };
+  assert.equal(underCapStage.staged, true);
+  assert.equal(underCapStage.proposal.startAt, underCapSuggest.slots[1]!.startAt);
+  assert.equal(approvalCount(), 2);
 });

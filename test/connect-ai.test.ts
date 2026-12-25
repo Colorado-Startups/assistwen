@@ -249,4 +249,10 @@ test('stripJsoncComments preserves string contents, server.json matches MCP Regi
     const body = fs.readFileSync(path.join('plugin', rel), 'utf8');
     assert.doesNotMatch(body, /\b(search_mail|thread_context|propose_unsubscribe|propose_calendar_event)\b/);
   }
+  const calSkill = fs.readFileSync(path.join('plugin', 'skills/assistwen-calendar/SKILL.md'), 'utf8');
+  const mermaid = calSkill.slice(calSkill.indexOf('```mermaid'), calSkill.indexOf('```', calSkill.indexOf('```mermaid') + 3));
+  const suggestIdx = mermaid.indexOf('suggest_calendar_slots');
+  const loadIdx = mermaid.indexOf('70%');
+  const proposeIdx = mermaid.indexOf('propose_calendar_slots');
+  assert.ok(suggestIdx >= 0 && loadIdx > suggestIdx && proposeIdx > loadIdx, 'calendar skill must run suggest_calendar_slots before 70% load check and propose_calendar_slots');
 });
