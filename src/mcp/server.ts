@@ -151,17 +151,27 @@ function registerWriteTools(server: McpServer, db: DB): void {
     },
     annotations: WRITE_IDEMPOTENT_ANNOTATIONS,
   }, async ({ address, senderClass, neverUnsubscribe, notes }) => {
+    const normalizedAddr = address.trim().toLowerCase();
+    const domain = normalizedAddr.split('@')[1] ?? '';
+    const hasNeverUnsubscribe = neverUnsubscribe !== undefined ? 1 : 0;
+    const neverUnsubscribeVal = neverUnsubscribe ? 1 : 0;
     db.prepare(`
       INSERT INTO senders (addr, domain, class_override, never_unsubscribe, notes)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (addr) DO UPDATE SET
         class_override = COALESCE(excluded.class_override, senders.class_override),
-        never_unsubscribe = COALESCE(excluded.never_unsubscribe, senders.never_unsubscribe),
+        never_unsubscribe = CASE WHEN ? THEN excluded.never_unsubscribe ELSE senders.never_unsubscribe END,
         notes = COALESCE(excluded.notes, senders.notes)
-    `).run(address, address.split('@')[1] ?? '', senderClass ?? null,
-           neverUnsubscribe === undefined ? null : (neverUnsubscribe ? 1 : 0), notes ?? null);
-    logAction(db, 'tag', address, `override=${senderClass ?? '-'} never=${neverUnsubscribe ?? '-'}`);
-    return text(`Recorded override for ${address}.`);
+    `).run(
+      normalizedAddr,
+      domain,
+      senderClass ?? null,
+      neverUnsubscribeVal,
+      notes ?? null,
+      hasNeverUnsubscribe,
+    );
+    logAction(db, 'tag', normalizedAddr, `override=${senderClass ?? '-'} never=${neverUnsubscribe ?? '-'}`);
+    return text(`Recorded override for ${normalizedAddr}.`);
   });
 
   server.registerTool('apply_tag', {
