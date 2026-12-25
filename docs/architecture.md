@@ -10,7 +10,7 @@ flowchart LR
     C["src/calendar/ & src/attachments/ (iWork Scrolls)"]
     G["src/game/ (Mirror Spire v2)"]
     W["worker/ ($0 DO + 15m Cron + /mcp)"]
-    H["game/public/ (Sunlit HUD 13,755 B)"]
+    H["game/public/ (Sunlit HUD 13,706 B)"]
   end
   subgraph STORE["Store Companion (Tauri 2)"]
     T["Mac + Windows Desktop App"]
@@ -39,7 +39,7 @@ flowchart LR
 |---|---|---|
 | **Worker + SQLite DO** | 1 Worker + `new_sqlite_classes: ["AssistwenSpire"]` | `$0` no-card, native FTS5, compatible with `workers-scripts.admin` PKCE alone |
 | **WebSocket Hibernation** | `ctx.acceptWebSocket` + auto `ping`/`pong` | Zero compute duration charge while waiting for Wax Seal approvals |
-| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match |
+| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match. OAuth 2.1 DCR 32-client cap returns HTTP `429` (`too_many_requests`, PR `#102`) instead of evicting active clients; read-only `suggest_calendar_slots` is split from explicit `propose_calendar_slots` (PR `#100`) |
 | **No R2 / No D1 Needed** | Stored inside Durable Object SQLite | Avoids paid R2 activation and D1 401 permission barriers for buyers |
 
 ## Workspace Connectors
@@ -53,7 +53,7 @@ flowchart LR
 
 | Suite | Auth Method | Mail & Calendar | Attachments / Scrolls |
 |---|---|---|---|
-| **Google Workspace** | Portable PKCE `S256` (local-first / BYO Internal client avoids CASA fee) | Gmail REST + Calendar v3 `freeBusy` & events (see [#78](https://github.com/Colorado-Startups/assistwen/issues/78) for minimum `freeBusy` scope fix) | Drive recent metadata compass + stream on Wax Seal |
+| **Google Workspace** | Portable PKCE `S256` (local-first / BYO Internal client avoids CASA fee) | Gmail REST + Calendar v3 `freeBusy` & events (see [#78](https://github.com/Colorado-Startups/assistwen/issues/78) for minimum `freeBusy` scope fix); paginated `listGmailHistory` with `BigInt` cursor monotonicity and profile-before-backfill recovery (PRs `#103`, `#104`) | Drive recent metadata compass + stream on Wax Seal |
 | **Microsoft 365** | Portable PKCE `S256` (`Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.Read`) | Graph `/delta` incremental mail & calendar sync | `<= 3 MB` inline; `> 3 MB` uses `createUploadSession` |
 | **Apple iCloud** | 2FA App-Specific Password in OS Keyring | IMAP (`imapflow`) + CalDAV (`caldav.icloud.com`) | OSS macOS `osascript` or Store `NSSharingService` / `.eml` |
 
