@@ -179,28 +179,76 @@ function googleFetch(
   });
 }
 
-/** Fetches incremental Gmail history IDs starting from `startHistoryId`. */
+const MAX_GMAIL_HISTORY_PAGES = 50;
+
+function pickLatestHistoryId(current: string, candidate: string | undefined): string {
+  if (typeof candidate !== 'string') return current;
+  const trimmed = candidate.trim();
+  if (!trimmed) return current;
+  if (/^\d+$/.test(current) && /^\d+$/.test(trimmed)) {
+    return BigInt(trimmed) > BigInt(current) ? trimmed : current;
+  }
+  return trimmed;
+}
+
+/** Fetches incremental Gmail history IDs starting from `startHistoryId`, consuming all pages before returning the checkpoint. */
 export async function listGmailHistory(
   fetchFn: typeof fetch,
   bearer: string,
   startHistoryId: string,
 ): Promise<{ readonly messageIds: string[]; readonly nextHistoryId: string }> {
-  const endpoint = `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&historyTypes=messageAdded`;
-  const res = await googleFetch(fetchFn, endpoint, bearer);
-  if (!res.ok) throw new Error(`Gmail history failed (HTTP ${res.status})`);
-  const data = (await res.json()) as {
-    historyId?: string;
-    history?: Array<{ messagesAdded?: Array<{ message?: { id?: string } }> }>;
-  };
   const ids = new Set<string>();
-  for (const h of data.history ?? []) {
-    for (const m of h.messagesAdded ?? []) {
-      if (m.message?.id) ids.add(m.message.id);
+  const seenPageTokens = new Set<string>();
+  let latestHistoryId = startHistoryId;
+  let pageToken: string | undefined;
+  let pages = 0;
+
+  for (;;) {
+    pages += 1;
+    if (pages > MAX_GMAIL_HISTORY_PAGES) {
+      throw new Error('Gmail history pagination limit exceeded');
     }
+    const qs = new URLSearchParams({
+      startHistoryId,
+      historyTypes: 'messageAdded',
+    });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const endpoint = `https://gmail.googleapis.com/gmail/v1/users/me/history?${qs.toString()}`;
+    const res = await googleFetch(fetchFn, endpoint, bearer);
+    if (!res.ok) throw new Error(`Gmail history failed (HTTP ${res.status})`);
+    const data = (await res.json()) as {
+      historyId?: string;
+      nextPageToken?: unknown;
+      history?: Array<{ messagesAdded?: Array<{ message?: { id?: string } }> }>;
+    };
+    for (const h of data.history ?? []) {
+      for (const m of h.messagesAdded ?? []) {
+        const msgId = typeof m.message?.id === 'string' ? m.message.id.trim() : '';
+        if (msgId) ids.add(msgId);
+      }
+    }
+    latestHistoryId = pickLatestHistoryId(latestHistoryId, data.historyId);
+
+    if (data.nextPageToken === undefined || data.nextPageToken === '') {
+      break;
+    }
+    if (typeof data.nextPageToken !== 'string') {
+      throw new Error('Invalid Gmail history nextPageToken');
+    }
+    const nextToken = data.nextPageToken.trim();
+    if (!nextToken) {
+      break;
+    }
+    if (seenPageTokens.has(nextToken)) {
+      throw new Error('Gmail history pagination loop detected');
+    }
+    seenPageTokens.add(nextToken);
+    pageToken = nextToken;
   }
+
   return {
     messageIds: [...ids],
-    nextHistoryId: data.historyId ?? startHistoryId,
+    nextHistoryId: latestHistoryId,
   };
 }
 

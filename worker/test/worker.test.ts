@@ -2377,3 +2377,105 @@ test('OAuth DCR rejects registration #33 with HTTP 429 and preserves existing pa
   assert.equal(tokBody.scope, 'assistwen:read');
   assert.ok(tokBody.access_token.length > 10);
 });
+
+test('AssistwenSpire keeps Gmail historyId unchanged on page-2 failure and advances only after all history pages succeed', async () => {
+  const ctx = createMemoryDurableContext();
+  const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
+  let failPage2 = true;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/token') {
+      return new Response(JSON.stringify({ access_token: 'g-hist-tok', expires_in: 3600 }));
+    }
+    if (u.pathname.endsWith('/users/me/history')) {
+      if (!u.searchParams.has('pageToken')) {
+        return new Response(
+          JSON.stringify({
+            historyId: '300',
+            nextPageToken: 'second',
+            history: [{ messagesAdded: [{ message: { id: 'hist-a' } }] }],
+          }),
+        );
+      }
+      if (failPage2) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          historyId: '305',
+          history: [{ messagesAdded: [{ message: { id: 'hist-b' } }] }],
+        }),
+      );
+    }
+    if (u.pathname.includes('/users/me/messages/')) {
+      const id = u.pathname.split('/messages/')[1]!;
+      return new Response(
+        JSON.stringify({
+          id,
+          threadId: `th-${id}`,
+          snippet: `Msg ${id}`,
+          payload: {
+            headers: [
+              { name: 'From', value: 'peer@example.org' },
+              { name: 'To', value: 'owner@example.com' },
+              { name: 'Subject', value: `Subject ${id}` },
+              { name: 'Date', value: '2026-12-16T10:00:00Z' },
+            ],
+            body: { data: b64u(`Body ${id}`) },
+            mimeType: 'text/plain',
+          },
+        }),
+      );
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname.endsWith('/events')) {
+      return new Response(JSON.stringify({ items: [] }));
+    }
+    if (u.hostname === 'people.googleapis.com') {
+      return new Response(JSON.stringify({ connections: [] }));
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const spire = new AssistwenSpire(
+    ctx,
+    { GOOGLE_REFRESH_TOKEN: 'g-ref-hist', GOOGLE_CLIENT_SECRET: 'g-sec-hist' },
+    undefined,
+    mockFetch,
+  );
+  spire.sql.run(
+    'INSERT INTO meta (key, value) VALUES (?, ?)',
+    'provider_sync_config',
+    JSON.stringify({
+      provider: 'google',
+      accountId: 'g-hist',
+      address: 'owner@example.com',
+      clientId: 'cid-hist',
+      historyId: '250',
+      maxMessages: 10,
+    }),
+  );
+
+  // Page 2 failure must abort before committing historyId=300 or partial messages.
+  await assert.rejects(() =>
+    spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' })),
+  );
+  const cfgAfterFail = JSON.parse(
+    spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+  ) as { historyId: string };
+  assert.equal(cfgAfterFail.historyId, '250');
+
+  // Once page 2 succeeds, both hist-a and hist-b are ingested and historyId advances to 305.
+  failPage2 = false;
+  const okRes = (await (
+    await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }))
+  ).json()) as { ok: boolean; syncedMessages: number };
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.syncedMessages, 2);
+  const cfgAfterOk = JSON.parse(
+    spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+  ) as { historyId: string };
+  assert.equal(cfgAfterOk.historyId, '305');
+  const rows = spire.sql.all<{ message_id: string }>('SELECT message_id FROM messages ORDER BY message_id ASC');
+  assert.deepEqual(rows.map((r) => r.message_id), ['hist-a', 'hist-b']);
+});
