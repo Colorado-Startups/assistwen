@@ -784,8 +784,8 @@ export class AssistwenSpire {
     let calendarSynced = false;
     try {
       const cal = await fetchGraphCalendarView(this.fetchFn, bearer, nowIso, weekAheadIso);
-      calendarSynced = cal.length <= 20;
-      events = cal.slice(0, 20).map((ev) => ({
+      calendarSynced = !cal.truncated;
+      events = cal.events.map((ev) => ({
         eventUid: ev.uid,
         provider: 'microsoft',
         title: ev.subject,

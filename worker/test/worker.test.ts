@@ -1741,6 +1741,146 @@ test('Microsoft cron sync reconciles migrated primary copy so subsequent inbox r
   assert.deepEqual(hand, []);
 });
 
+test('Microsoft cron sync normalizes non-UTC calendarView timestamps, paginates beyond 10 items, and skips cancellation when truncated', async () => {
+  const nowMs = Date.now();
+  const staleStartIso = new Date(nowMs + 12 * 60 * 60 * 1000).toISOString();
+  const staleEndIso = new Date(nowMs + 13 * 60 * 60 * 1000).toISOString();
+  const formatWallDateTime = (iso: string, timeZone: string): string => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(iso));
+    const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '00';
+    const hh = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}-${get('month')}-${get('day')}T${hh}:${get('minute')}:${get('second')}.0000000`;
+  };
+  const denverStartIso = new Date(nowMs + 36 * 60 * 60 * 1000);
+  denverStartIso.setUTCMinutes(0, 0, 0);
+  const denverEndIso = new Date(denverStartIso.getTime() + 60 * 60 * 1000);
+  const denverStartWall = formatWallDateTime(denverStartIso.toISOString(), 'America/Denver');
+  const denverEndWall = formatWallDateTime(denverEndIso.toISOString(), 'America/Denver');
+
+  let truncatedMode = false;
+  let pageHits = 0;
+  const calFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'login.microsoftonline.com') {
+      return new Response(JSON.stringify({ access_token: 'ms-cal-tok', expires_in: 3600 }));
+    }
+    if (u.hostname === 'graph.microsoft.com' && u.pathname.endsWith('/delta')) {
+      return new Response(
+        JSON.stringify({
+          value: [],
+          '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=cal',
+        }),
+      );
+    }
+    if (u.hostname === 'graph.microsoft.com' && u.pathname.endsWith('/calendarView')) {
+      pageHits += 1;
+      if (truncatedMode) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: `ms-trunc-${pageHits}`,
+                subject: `Trunc ${pageHits}`,
+                showAs: 'busy',
+                start: { dateTime: denverStartWall, timeZone: 'America/Denver' },
+                end: { dateTime: denverEndWall, timeZone: 'America/Denver' },
+              },
+            ],
+            '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/calendarView?$skip=trunc-${pageHits}`,
+          }),
+        );
+      }
+      if (!u.searchParams.has('$skip')) {
+        return new Response(
+          JSON.stringify({
+            value: Array.from({ length: 10 }, (_, idx) => ({
+              id: `ms-ev-${idx + 1}`,
+              subject: `Event ${idx + 1}`,
+              showAs: 'busy',
+              start: { dateTime: denverStartWall, timeZone: 'America/Denver' },
+              end: { dateTime: denverEndWall, timeZone: 'America/Denver' },
+            })),
+            '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=10',
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          value: [11, 12].map((n) => ({
+            id: `ms-ev-${n}`,
+            subject: `Event ${n}`,
+            showAs: 'busy',
+            start: { dateTime: denverStartWall, timeZone: 'America/Denver' },
+            end: { dateTime: denverEndWall, timeZone: 'America/Denver' },
+          })),
+        }),
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx, { MICROSOFT_REFRESH_TOKEN: 'ms-cal-ref' }, undefined, calFetch);
+  const env = makeEnv(spire);
+  const seedPayload = JSON.stringify({
+    accountId: 'ms-cal',
+    address: 'owner@example.com',
+    provider: 'microsoft',
+    events: [
+      { eventUid: 'ms-stale', provider: 'microsoft', title: 'Removed', startAt: staleStartIso, endAt: staleEndIso, tz: 'UTC', busyStatus: 'busy' },
+    ],
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, seedPayload) },
+      body: seedPayload,
+    }),
+    env,
+  );
+  spire.sql.run(
+    'INSERT INTO meta (key, value) VALUES (?, ?)',
+    'provider_sync_config',
+    JSON.stringify({ provider: 'microsoft', accountId: 'ms-cal', address: 'owner@example.com', clientId: 'ms-cid' }),
+  );
+
+  // Case 1: complete multi-page sync (12 events > 10) keeps all 12 active in UTC and cancels only ms-stale.
+  const res1 = (await (await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }))).json()) as {
+    syncedEvents: number;
+  };
+  assert.equal(res1.syncedEvents, 12);
+  const rows1 = spire.sql.all<{ event_uid: string; start_at: string; end_at: string; busy_status: string }>(
+    "SELECT event_uid, start_at, end_at, busy_status FROM calendar_events WHERE account_id = 'ms-cal'",
+  );
+  const byUid1 = new Map(rows1.map((r) => [r.event_uid, r]));
+  assert.equal(byUid1.get('ms-stale')?.busy_status, 'cancelled');
+  for (let i = 1; i <= 12; i += 1) {
+    assert.equal(byUid1.get(`ms-ev-${i}`)?.busy_status, 'busy');
+    assert.equal(byUid1.get(`ms-ev-${i}`)?.start_at, denverStartIso.toISOString());
+    assert.equal(byUid1.get(`ms-ev-${i}`)?.end_at, denverEndIso.toISOString());
+  }
+
+  // Case 2: truncated fetch (hits 10-page cap) skips cancelMissingWindowEvents so ms-ev-12 stays busy.
+  truncatedMode = true;
+  pageHits = 0;
+  await spire.fetch(new Request('https://spire.internal/internal/cron-sync', { method: 'POST' }));
+  assert.equal(pageHits, 10);
+  const keptRow = spire.sql.all<{ busy_status: string }>(
+    "SELECT busy_status FROM calendar_events WHERE account_id = 'ms-cal' AND event_uid = 'ms-ev-12'",
+  )[0]!;
+  assert.equal(keptRow.busy_status, 'busy');
+});
+
 test('MCP fetch prefers active canonical rows over archived legacy primary copies and still falls back when archived', async () => {
   const ctx = createMemoryDurableContext();
   const spire = new AssistwenSpire(ctx, {});
