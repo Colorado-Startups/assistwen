@@ -39,7 +39,7 @@ flowchart LR
 |---|---|---|
 | **Worker + SQLite DO** | 1 Worker + `new_sqlite_classes: ["AssistwenSpire"]` | `$0` no-card, native FTS5, compatible with `workers-scripts.admin` PKCE alone |
 | **WebSocket Hibernation** | `ctx.acceptWebSocket` + auto `ping`/`pong` | Zero compute duration charge while waiting for Wax Seal approvals |
-| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match. OAuth 2.1 DCR 32-client cap returns HTTP `429` (`too_many_requests`, PR `#102`) instead of evicting active clients; read-only `suggest_calendar_slots` is split from explicit `propose_calendar_slots` (PR `#100`). Recipient checks use exact normalized JSON-array equality (`#108`), `limit`/`durationMinutes` use `clampFiniteInt` (`#109`), and `/link/{sync,publish,decide}` validate JSON and 64-hex approval digests (PR `#124`, closing `#108`-`#110`) |
+| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match. OAuth 2.1 DCR 32-client cap returns HTTP `429` (`too_many_requests`, PR `#102`) instead of evicting active clients; read-only `suggest_calendar_slots` is split from explicit `propose_calendar_slots` (PR `#100`). Recipient checks use exact normalized JSON-array equality (`#108`), `limit`/`durationMinutes` use `clampFiniteInt` (`#109`), and `/link/{sync,publish,decide}` validate JSON objects while `/link/publish` validates approval fields and 64-hex `digestSha256` (PR `#124`, closing `#108`-`#110`) |
 | **No R2 / No D1 Needed** | Stored inside Durable Object SQLite | Avoids paid R2 activation and D1 401 permission barriers for buyers |
 
 ## Workspace Connectors
