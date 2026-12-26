@@ -27,12 +27,12 @@ Open defects are ordered by severity in [GitHub Issues](https://github.com/Color
 |---|---|
 | Engine and CLI | Compiled `dist/` bins, TypeScript, privacy/dash tests; verify final tarball rather than only checkout commands |
 | OAuth and MCP | PKCE S256, browser authorization redirect, read/propose-only tools and fail-closed owner guard. Generated configurations are not proof of every client pairing |
-| Buyer Vault | `templates/buyer-vault/`, setup CLI and lock-update PRs; preserve customer edits and credential boundaries |
+| Buyer Vault | `templates/buyer-vault/`, setup CLI and non-force-push lock-update PRs (PR `#122`); preserve customer edits, retained bump branches, and credential boundaries |
 | HUD | Lazy Chrono, Contacts, Style and Scrolls arenas; keep startup under `15,360 B`, plain-text rendering and accessibility controls |
 | Archive/dedupe | [PR #53](https://github.com/Colorado-Startups/assistwen/pull/53) records idempotent archive lifecycle and cross-account hand deduplication |
 | Shared Character Kit | [PR #63](https://github.com/Colorado-Startups/assistwen/pull/63), [PR #64](https://github.com/Colorado-Startups/assistwen/pull/64): kit `v1.1.8` Worker/pack helpers and shared MCP protocol constants |
-| P0 Bug Backlog (2026-12-25) | PRs `#100`-`#104` closing `#89`, `#74`, `#94`, `#68`, and `#82`; `0` open P0 issues immediately after `#104`; PR `#101` startup JS `13,706 B` (`<= 15,360 B`; historical QA `#43` recorded `13,755 B`) |
-| Issue Backlog Audit (2026-12-25) | Audited `ec086a9` across engine, Worker, HUD, and Linux shell; ordered `34` open bounded bugs (`[01 · P0]` to `[34 · P3]`: `4` P0 `#95`/`#106`/`#107`/`#76`, `15` P1, `10` P2, `5` P3), consolidated HUD Recall Undo into `#84`, and kept Board `#14` for mini-plans |
+| P0 Bug Backlog (2026-12-25) | PRs `#100`-`#104` (`#89`, `#74`, `#94`, `#68`, `#82`) and PRs `#119`-`#122` (`#95`, `#107`, `#106`, `#76`) closed all P0 bugs (`0` open P0 issues on `main`); PR `#101` startup JS `13,706 B` (`<= 15,360 B`; historical QA `#43` recorded `13,755 B`); tracked root `.npmrc` (`ignore-scripts=true`, PR `#119`) requires running `npm run build` before `npm pack` or `npm publish` |
+| Issue Backlog Audit (2026-12-25) | Audited `ec086a9` across engine, Worker, HUD, and Linux shell; `30` open bounded bugs remain after P0 closeout (`15` P1, `10` P2, `5` P3), HUD Recall Undo stays consolidated in `#84`, and Board `#14` holds mini-plans |
 
 ## Troubleshooting
 
