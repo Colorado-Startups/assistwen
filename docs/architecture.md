@@ -54,7 +54,7 @@ flowchart LR
 | Suite | Auth Method | Mail & Calendar | Attachments / Scrolls |
 |---|---|---|---|
 | **Google Workspace** | Portable PKCE `S256` (local-first / BYO Internal client avoids CASA fee) | Gmail REST + Calendar v3 `freeBusy` & events (see [#78](https://github.com/Colorado-Startups/assistwen/issues/78) for minimum `freeBusy` scope fix); paginated `listGmailHistory` with `BigInt` cursor monotonicity and profile-before-backfill recovery (PRs `#103`, `#104`) | Drive recent metadata compass + stream on Wax Seal |
-| **Microsoft 365** | Portable PKCE `S256` (`Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.Read`) | Graph `/delta` incremental mail & calendar sync | `<= 3 MB` inline; `> 3 MB` uses `createUploadSession` |
+| **Microsoft 365** | Portable PKCE `S256` (`Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.Read`) | Graph `/delta` incremental mail and paginated `calendarView` sync with `Prefer: outlook.timezone="UTC"` and truncation-safe cancellation guard (PR `#121`) | `<= 3 MB` inline; `> 3 MB` uses `createUploadSession` |
 | **Apple iCloud** | 2FA App-Specific Password in OS Keyring | IMAP (`imapflow`) + CalDAV (`caldav.icloud.com`) | OSS macOS `osascript` or Store `NSSharingService` / `.eml` |
 
 ## AI Desktop Setup (13+ Supported Clients)
