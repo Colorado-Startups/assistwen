@@ -126,6 +126,11 @@ function parseMessageRef(rawId: string): {
   };
 }
 
+export function clampFiniteInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
 function searchMessagesRows(sql: Sql, query: string, limit: number): Array<{
   readonly id: number;
   readonly message_id: string;
@@ -159,7 +164,7 @@ registerTool('search_messages', {
 }, (sql, args) => {
   const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
   if (!query) throw new Error('query is required');
-  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+  const limit = clampFiniteInt(args['limit'], 1, 100, 25);
   return searchMessagesRows(sql, query, limit);
 });
 
@@ -174,7 +179,7 @@ registerTool('search', {
 }, (sql, args) => {
   const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
   if (!query) throw new Error('query is required');
-  const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, Math.trunc(args['limit']))) : 25;
+  const limit = clampFiniteInt(args['limit'], 1, 100, 25);
   return {
     results: searchMessagesRows(sql, query, limit).map((r) => {
       const ref = formatMessageRef(r.message_id, r.id);
@@ -241,13 +246,18 @@ registerTool('sender_history', {
 }, (sql, args) => {
   const addr = typeof args['address'] === 'string' ? args['address'].trim() : '';
   if (!addr) throw new Error('address is required');
-  const limit = typeof args['limit'] === 'number' ? Math.min(200, Math.max(1, Math.trunc(args['limit']))) : 50;
+  const normalized = addr.toLowerCase();
+  const limit = clampFiniteInt(args['limit'], 1, 200, 50);
   return sql.all(
     `SELECT message_id, account_id, from_addr, subject, date, folder, is_from_owner, substr(body_text, 1, 1000) AS excerpt
-     FROM messages WHERE lower(from_addr) = lower(?) OR lower(to_addrs) LIKE lower(?)
+     FROM messages
+     WHERE lower(trim(from_addr)) = ?
+        OR (CASE WHEN json_valid(to_addrs) AND json_type(to_addrs) = 'array'
+                 THEN EXISTS (SELECT 1 FROM json_each(to_addrs) je WHERE je.type = 'text' AND lower(trim(je.value)) = ?)
+                 ELSE 0 END) = 1
      ORDER BY date ASC LIMIT ?`,
-    addr,
-    `%${addr}%`,
+    normalized,
+    normalized,
     limit,
   );
 });
@@ -275,7 +285,7 @@ registerTool('list_hand', {
   inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
   annotations: READ_ONLY_ANNOTATIONS,
 }, (sql, args) => {
-  const limit = typeof args['limit'] === 'number' ? Math.min(25, Math.max(1, Math.trunc(args['limit']))) : 5;
+  const limit = clampFiniteInt(args['limit'], 1, 25, 5);
   return listEligibleHandRows(sql, { limit, includePreview: true, personalFirst: true });
 });
 
@@ -351,7 +361,7 @@ registerTool('suggest_calendar_slots', {
 }, (sql, args) => {
   const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
   const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
-  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+  const duration = clampFiniteInt(args['durationMinutes'], 5, 480, 30);
   const events = loadCalendarEventsForWindow(sql, winStartIso, winEndIso);
   const rawSlots = suggestThreeSlots(events, winStartIso, winEndIso, duration);
   const load = computeMeetingLoad(events, winStartIso.slice(0, 10));
@@ -393,7 +403,7 @@ registerTool('propose_calendar_slots', {
   const ownerAddr = (typeof args['ownerAddr'] === 'string' ? args['ownerAddr'] : '').replace(/[\r\n]/g, ' ').trim();
   const winStartIso = toUtcIso(typeof args['windowStart'] === 'string' ? args['windowStart'] : '');
   const winEndIso = toUtcIso(typeof args['windowEnd'] === 'string' ? args['windowEnd'] : '');
-  const duration = typeof args['durationMinutes'] === 'number' ? args['durationMinutes'] : 30;
+  const duration = clampFiniteInt(args['durationMinutes'], 5, 480, 30);
   const extraAttendees = Array.isArray(args['extraAttendees'])
     ? args['extraAttendees']
         .filter((x): x is string => typeof x === 'string')

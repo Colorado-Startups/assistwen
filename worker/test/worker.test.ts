@@ -7,6 +7,7 @@ import {
 } from '@colorado-startups/character-kit/worker';
 import worker, { AssistwenSpire } from '../src/index.ts';
 import { signLinkPayload } from '../src/auth.ts';
+import { clampFiniteInt, handleMcpRequest } from '../src/mcp.ts';
 import type { DurableContextLike, WebSocketPairFactory } from '../src/do.ts';
 import type { DurableStorage } from '../../src/store/sql.ts';
 import { computePkceChallenge } from '../../src/providers/pkce.ts';
@@ -2737,4 +2738,185 @@ test('Gmail initial and expired-cursor recovery captures profile historyId befor
     const rows = spire.sql.all<{ message_id: string }>('SELECT message_id FROM messages ORDER BY message_id ASC');
     assert.deepEqual(rows.map((r) => r.message_id), ['m-interleaved', 'm-snap']);
   }
+});
+
+test('Worker MCP sender_history enforces exact normalized recipient matching (#108)', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  spire.sql.run("INSERT INTO accounts (id, address, kind) VALUES ('primary', 'owner@example.com', 'google')");
+  const insertMsg = (id: string, fromAddr: string, toAddrs: string, isFromOwner: number) => {
+    spire.sql.run(
+      `INSERT INTO messages (account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder, is_from_owner, body_text)
+       VALUES ('primary', ?, 't', ?, ?, 'subj', '2026-12-10T10:00:00Z', 'Sent', ?, 'body')`,
+      id,
+      fromAddr,
+      toAddrs,
+      isFromOwner,
+    );
+  };
+  insertMsg('<exact@x>', 'owner@example.com', JSON.stringify(['  Bob@Example.com  ']), 1);
+  insertMsg('<prefix@x>', 'owner@example.com', JSON.stringify(['evilbob@example.com']), 1);
+  insertMsg('<suffix@x>', 'owner@example.com', JSON.stringify(['bob@example.com.attacker.example']), 1);
+  insertMsg('<malformed@x>', 'owner@example.com', 'bob@example.com', 1);
+
+  const callSenderHistory = async (address: string) => {
+    const res = await handleMcpRequest(
+      spire.sql,
+      new Request('https://spire.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'sender_history', arguments: { address } },
+        }),
+      }),
+    );
+    const body = (await res.json()) as { result: { content: Array<{ text: string }> } };
+    return JSON.parse(body.result.content[0]!.text) as Array<{ message_id: string }>;
+  };
+
+  assert.deepEqual((await callSenderHistory('bob@example.com')).map((r) => r.message_id), ['<exact@x>']);
+  assert.deepEqual((await callSenderHistory('BOB@EXAMPLE.COM')).map((r) => r.message_id), ['<exact@x>']);
+  assert.deepEqual(await callSenderHistory('%'), []);
+  assert.deepEqual(await callSenderHistory('_'), []);
+  assert.deepEqual(await callSenderHistory('b_b@example.com'), []);
+  assert.deepEqual(await callSenderHistory('bob%@example.com'), []);
+});
+
+test('Worker MCP clampFiniteInt and limit/durationMinutes reject NaN, Infinity, and out-of-range inputs (#109)', async () => {
+  assert.equal(clampFiniteInt(Number.NaN, 1, 100, 25), 25);
+  assert.equal(clampFiniteInt(Number.POSITIVE_INFINITY, 1, 100, 25), 25);
+  assert.equal(clampFiniteInt(Number.NEGATIVE_INFINITY, 1, 100, 25), 25);
+  assert.equal(clampFiniteInt('10', 1, 100, 25), 25);
+  assert.equal(clampFiniteInt(null, 1, 100, 25), 25);
+  assert.equal(clampFiniteInt(0, 1, 100, 25), 1);
+  assert.equal(clampFiniteInt(-5, 1, 100, 25), 1);
+  assert.equal(clampFiniteInt(999, 1, 100, 25), 100);
+  assert.equal(clampFiniteInt(12.9, 1, 100, 25), 12);
+
+  // Also test non-JSON-serialized NaN/Infinity directly through Request.json override.
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  spire.sql.run("INSERT INTO accounts (id, address, kind) VALUES ('primary', 'owner@example.com', 'google')");
+  for (let i = 0; i < 30; i++) {
+    spire.sql.run(
+      `INSERT INTO messages (account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder, is_from_owner, body_text, sender_class)
+       VALUES ('primary', ?, 't', 'alice@example.org', '["owner@example.com"]', ?, '2026-12-10T10:00:00Z', 'INBOX', 0, 'budget update', 'personal')`,
+      `<lim-${i}@x>`,
+      `Budget ${i}`,
+    );
+  }
+
+  const callWithRawArgs = async (name: string, args: Record<string, unknown>) => {
+    const req = new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    Object.defineProperty(req, 'json', {
+      value: async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    const res = await handleMcpRequest(spire.sql, req);
+    const body = (await res.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(body.result.isError, undefined, `${name} should not error`);
+    return JSON.parse(body.result.content[0]!.text) as unknown;
+  };
+
+  for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const searchMsgRows = (await callWithRawArgs('search_messages', { query: 'budget', limit: badVal })) as unknown[];
+    assert.equal(searchMsgRows.length, 25);
+    const searchRes = (await callWithRawArgs('search', { query: 'budget', limit: badVal })) as { results: unknown[] };
+    assert.equal(searchRes.results.length, 25);
+    const handRows = (await callWithRawArgs('list_hand', { limit: badVal })) as unknown[];
+    assert.equal(handRows.length, 5);
+    const calRes = (await callWithRawArgs('suggest_calendar_slots', {
+      windowStart: '2026-12-15T15:00:00Z',
+      windowEnd: '2026-12-15T23:00:00Z',
+      durationMinutes: badVal,
+    })) as { slots: Array<{ startAt: string; endAt: string }> };
+    assert.ok(calRes.slots.length > 0);
+    const firstDurMins = (Date.parse(calRes.slots[0]!.endAt) - Date.parse(calRes.slots[0]!.startAt)) / 60_000;
+    assert.equal(firstDurMins, 30);
+  }
+  const hugeSearch = (await callWithRawArgs('search_messages', { query: 'budget', limit: 9999 })) as unknown[];
+  assert.equal(hugeSearch.length, 30);
+  const lowSearch = (await callWithRawArgs('search_messages', { query: 'budget', limit: -10 })) as unknown[];
+  assert.equal(lowSearch.length, 1);
+});
+
+test('/link/sync, /link/publish, and /link/decide return HTTP 400 on malformed JSON or invalid approval payloads (#110)', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const postSigned = async (pathname: string, body: string) =>
+    worker.fetch(
+      new Request(`https://spire.example.com${pathname}`, {
+        method: 'POST',
+        headers: { 'x-assistwen-ts': ts, 'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, body) },
+        body,
+      }),
+      env,
+    );
+
+  const counts = () => ({
+    messages: spire.sql.all<{ c: number }>('SELECT COUNT(*) AS c FROM messages')[0]!.c,
+    approvals: spire.sql.all<{ c: number }>('SELECT COUNT(*) AS c FROM approval_queue')[0]!.c,
+  });
+
+  // Malformed JSON and non-object payloads across all three /link/* mutation routes.
+  for (const route of ['/link/sync', '/link/publish', '/link/decide']) {
+    for (const badBody of ['{bad', '[]', 'null', '"str"']) {
+      const res = await postSigned(route, badBody);
+      assert.equal(res.status, 400, `${route} should reject ${badBody}`);
+      const payload = (await res.json()) as { ok: boolean; error: string };
+      assert.equal(payload.ok, false);
+      assert.ok(payload.error);
+    }
+  }
+
+  const validDigest = 'a'.repeat(64);
+  const badApprovals: Array<Record<string, unknown>> = [
+    { kind: 'reply', title: 'Missing id', payloadText: 'Body', digestSha256: validDigest },
+    { id: '  ', kind: 'reply', title: 'Blank id', payloadText: 'Body', digestSha256: validDigest },
+    { id: 'ap-1', kind: 'delete', title: 'Bad kind', payloadText: 'Body', digestSha256: validDigest },
+    { id: 'ap-2', kind: 'reply', title: '  ', payloadText: 'Body', digestSha256: validDigest },
+    { id: 'ap-3', kind: 'reply', title: 'No body', payloadText: '   ', digestSha256: validDigest },
+    { id: 'ap-4', kind: 'reply', title: 'Short digest', payloadText: 'Body', digestSha256: 'abc123' },
+    { id: 'ap-5', kind: 'reply', title: 'Non-hex digest', payloadText: 'Body', digestSha256: 'g'.repeat(64) },
+    { id: 'ap-6', kind: 'reply', title: 'Bad recall', payloadText: 'Body', digestSha256: validDigest, recallUntil: 'not-a-date' },
+  ];
+  for (const bad of badApprovals) {
+    const res = await postSigned('/link/publish', JSON.stringify(bad));
+    assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(bad)}`);
+    const payload = (await res.json()) as { ok: boolean; error: string };
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error, 'invalid_approval');
+  }
+  assert.deepEqual(counts(), { messages: 0, approvals: 0 });
+
+  // Valid approval payload succeeds and inserts one pending row with lowercase digest.
+  const okRes = await postSigned(
+    '/link/publish',
+    JSON.stringify({
+      id: 'ap-ok',
+      kind: 'reply',
+      title: 'Valid Reply',
+      payloadText: 'Confirmed.',
+      digestSha256: 'A'.repeat(64),
+      recallUntil: '2026-12-26T00:00:00Z',
+    }),
+  );
+  assert.equal(okRes.status, 200);
+  const inserted = spire.sql.all<{ id: string; digest_sha256: string; state: string }>(
+    'SELECT id, digest_sha256, state FROM approval_queue WHERE id = ?',
+    'ap-ok',
+  );
+  assert.equal(inserted.length, 1);
+  assert.deepEqual(
+    { id: inserted[0]!.id, digest_sha256: inserted[0]!.digest_sha256, state: inserted[0]!.state },
+    { id: 'ap-ok', digest_sha256: validDigest, state: 'pending' },
+  );
 });
