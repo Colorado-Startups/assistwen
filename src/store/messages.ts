@@ -152,25 +152,33 @@ export function upsertMessage(db: DB, m: MessageRow): void {
   });
 }
 
+const TO_ADDRS_EXACT_MATCH_SQL = `(CASE WHEN json_valid(to_addrs) AND json_type(to_addrs) = 'array'
+  THEN EXISTS (SELECT 1 FROM json_each(to_addrs) je WHERE je.type = 'text' AND lower(trim(je.value)) = ?)
+  ELSE 0 END) = 1`;
+
 /** Everything to or from an address across every indexed account, oldest first. */
 export function senderHistory(db: DB, addr: string, limit = 200): unknown[] {
+  const normalized = addr.trim().toLowerCase();
+  if (!normalized) return [];
   return db.prepare(`
     SELECT DISTINCT message_id, account_id, from_addr, subject, date, folder,
            is_from_owner, sender_class, substr(body_text, 1, 2000) AS excerpt
     FROM messages
-    WHERE lower(from_addr) = lower(?)
-       OR lower(to_addrs) LIKE lower(?)
+    WHERE lower(trim(from_addr)) = ?
+       OR ${TO_ADDRS_EXACT_MATCH_SQL}
     ORDER BY date ASC
     LIMIT ?
-  `).all(addr, `%${addr}%`, limit);
+  `).all(normalized, normalized, limit);
 }
 
 /** True when the owner has previously sent mail to this address from any account. */
 export function ownerHasRepliedTo(db: DB, addr: string): boolean {
+  const normalized = addr.trim().toLowerCase();
+  if (!normalized) return false;
   const row = db.prepare(`
     SELECT 1 FROM messages
-    WHERE is_from_owner = 1 AND lower(to_addrs) LIKE lower(?) LIMIT 1
-  `).get(`%${addr}%`);
+    WHERE is_from_owner = 1 AND ${TO_ADDRS_EXACT_MATCH_SQL} LIMIT 1
+  `).get(normalized);
   return row !== undefined;
 }
 
@@ -455,7 +463,8 @@ export function listEligibleHandRows(
   sql: Sql,
   opts: { limit?: number; includePreview?: boolean; personalFirst?: boolean } = {},
 ): Record<string, string | number | null>[] {
-  const limit = Math.max(1, Math.min(25, Math.trunc(opts.limit ?? 5)));
+  const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : 5;
+  const limit = Math.max(1, Math.min(25, Math.trunc(rawLimit)));
   const bodyCol = opts.includePreview ? 'substr(m.body_text, 1, 600) AS preview' : 'm.body_text';
   const orderCol = opts.personalFirst
     ? "CASE WHEN m.sender_class = 'personal' THEN 0 ELSE 1 END, m.date DESC"

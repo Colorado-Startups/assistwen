@@ -19,6 +19,7 @@ import {
   listVipContacts,
   getPersonaProfile,
   upsertPersonaProfile,
+  listEligibleHandRows,
 } from '../src/store/messages.ts';
 import type { MessageRow } from '../src/store/messages.ts';
 
@@ -345,5 +346,59 @@ test('schema v3 contacts and persona_profile round-trip cleanly via portable Sql
   assert.deepEqual(profile.activeJokers, ['dawn_shield', 'voice_mirror']);
   assert.deepEqual(profile.restDays, ['2026-12-13']);
   assert.deepEqual(profile.standingReplies, { intro: 'Happy to connect next Tuesday.' });
+  opened.close();
+});
+
+test('ownerHasRepliedTo and senderHistory match exact normalized addresses and reject lookalikes and LIKE wildcards (#108)', () => {
+  const d = db();
+  upsertMessage(d, msg({
+    messageId: '<bob-real@x>',
+    fromAddr: 'owner@example.com',
+    toAddrs: ['  Bob@Example.com  ', 'other@example.org'],
+    isFromOwner: true,
+    date: '2026-03-01T00:00:00Z',
+  }));
+  upsertMessage(d, msg({
+    messageId: '<lookalike-1@x>',
+    fromAddr: 'owner@example.com',
+    toAddrs: ['evilbob@example.com'],
+    isFromOwner: true,
+    date: '2026-03-02T00:00:00Z',
+  }));
+  upsertMessage(d, msg({
+    messageId: '<lookalike-2@x>',
+    fromAddr: 'owner@example.com',
+    toAddrs: ['bob@example.com.attacker.example'],
+    isFromOwner: true,
+    date: '2026-03-03T00:00:00Z',
+  }));
+  // Malformed non-JSON to_addrs row must not throw or falsely match.
+  d.prepare(
+    `INSERT INTO messages (account_id, message_id, thread_key, from_addr, to_addrs, subject, date, folder, is_from_owner)
+     VALUES ('legacy', '<bad-json@x>', 't', 'owner@example.com', 'not-valid-json bob@example.com', 's', '2026-03-04T00:00:00Z', 'Sent', 1)`,
+  ).run();
+
+  assert.equal(ownerHasRepliedTo(d, 'bob@example.com'), true);
+  assert.equal(ownerHasRepliedTo(d, ' BOB@EXAMPLE.COM '), true);
+  assert.equal(ownerHasRepliedTo(d, 'bob@example.org'), false);
+  assert.equal(ownerHasRepliedTo(d, 'attacker@example.com'), false);
+  assert.equal(ownerHasRepliedTo(d, '%'), false);
+  assert.equal(ownerHasRepliedTo(d, '_'), false);
+  assert.equal(ownerHasRepliedTo(d, 'bob%@example.com'), false);
+  assert.equal(ownerHasRepliedTo(d, 'b_b@example.com'), false);
+  assert.equal(ownerHasRepliedTo(d, '   '), false);
+
+  const bobHist = senderHistory(d, 'bob@example.com') as { message_id: string }[];
+  assert.deepEqual(bobHist.map((r) => r.message_id), ['<bob-real@x>']);
+  assert.deepEqual(senderHistory(d, '%'), []);
+  assert.deepEqual(senderHistory(d, 'b_b@example.com'), []);
+  assert.deepEqual(senderHistory(d, '  '), []);
+
+  // Direct check for listEligibleHandRows finite limit hardening.
+  const opened = openSql(':memory:');
+  opened.db.prepare("INSERT INTO accounts (id, address, kind) VALUES ('legacy', 'owner@example.com', 'imap')").run();
+  upsertMessage(opened.db, msg({ messageId: '<hand-1@x>', fromAddr: 'alice@example.org', isFromOwner: false }));
+  const nanHand = listEligibleHandRows(opened.sql, { limit: Number.NaN });
+  assert.equal(nanHand.length, 1);
   opened.close();
 });

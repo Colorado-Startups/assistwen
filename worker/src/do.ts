@@ -55,6 +55,8 @@ const EDGE_SYNC_MAX_MESSAGES = 20;
 const GITHUB_VAULT_ALLOWED_HOSTS = ['raw.githubusercontent.com', 'api.github.com'] as const;
 const VALID_JOKER_IDS = new Set<string>(MIRROR_CHARMS.map((c) => c.id));
 const ALLOWED_DECISION_STATES = new Set(['sealed', 'recalled', 'released', 'cancelled']);
+const ALLOWED_APPROVAL_KINDS = new Set(['reply', 'calendar', 'unsubscribe', 'scroll']);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const ALLOWED_OAUTH_SCOPES = new Set(['assistwen:read', 'assistwen:propose']);
 const DEFAULT_OAUTH_SCOPE = 'assistwen:read assistwen:propose';
 
@@ -1306,22 +1308,49 @@ export class AssistwenSpire {
     if (request.method !== 'POST') return null;
     if (u.pathname === '/link/configure') return this.handleLinkConfigure(request);
     if (u.pathname === '/link/sync') {
-      const payload = (await request.json()) as Record<string, unknown>;
-      return json({ ok: true, ...this.applySyncBatch(payload) });
+      const parsed = await this.readJsonObject(request, 'invalid_sync_payload', true);
+      if ('error' in parsed) return parsed.error;
+      return json({ ok: true, ...this.applySyncBatch(parsed.data) });
     }
     if (u.pathname === '/link/publish') {
-      const item = (await request.json()) as {
-        id: string;
-        kind: 'reply' | 'calendar' | 'unsubscribe' | 'scroll';
-        title: string;
-        payloadText: string;
-        digestSha256: string;
-      };
-      enqueueApproval(this.sql, item);
-      return json({ ok: true, id: item.id, state: 'pending' });
+      const parsed = await this.readJsonObject(request, 'invalid_approval', true);
+      if ('error' in parsed) return parsed.error;
+      const b = parsed.data;
+      const id = typeof b['id'] === 'string' ? b['id'].trim() : '';
+      const kind = typeof b['kind'] === 'string' ? b['kind'] : '';
+      const title = typeof b['title'] === 'string' ? b['title'].trim() : '';
+      const payloadText = typeof b['payloadText'] === 'string' ? b['payloadText'] : '';
+      const digestSha256 = typeof b['digestSha256'] === 'string' ? b['digestSha256'].trim().toLowerCase() : '';
+      const rawRecall = b['recallUntil'];
+      const hasValidRecall =
+        rawRecall === undefined ||
+        rawRecall === null ||
+        (typeof rawRecall === 'string' && rawRecall.trim().length > 0 && Number.isFinite(Date.parse(rawRecall)));
+      if (
+        !id ||
+        !ALLOWED_APPROVAL_KINDS.has(kind) ||
+        !title ||
+        !payloadText.trim() ||
+        !SHA256_HEX_RE.test(digestSha256) ||
+        !hasValidRecall
+      ) {
+        return json({ ok: false, error: 'invalid_approval' }, 400);
+      }
+      const recallUntil = typeof rawRecall === 'string' ? rawRecall.trim() : rawRecall;
+      enqueueApproval(this.sql, {
+        id,
+        kind: kind as 'reply' | 'calendar' | 'unsubscribe' | 'scroll',
+        title,
+        payloadText,
+        digestSha256,
+        ...(recallUntil !== undefined ? { recallUntil } : {}),
+      });
+      return json({ ok: true, id, state: 'pending' });
     }
     if (u.pathname === '/link/decide') {
-      const body = (await request.json()) as { id?: string; digestSha256?: string; state?: string };
+      const parsed = await this.readJsonObject(request, 'Invalid decision payload or state', true);
+      if ('error' in parsed) return parsed.error;
+      const body = parsed.data as { id?: unknown; digestSha256?: unknown; state?: unknown };
       if (
         typeof body.id !== 'string' ||
         typeof body.digestSha256 !== 'string' ||
