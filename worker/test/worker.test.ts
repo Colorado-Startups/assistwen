@@ -3224,7 +3224,7 @@ test('GET /api/calendar omits cancelled events from display and slot blocking (#
         title: 'Cancelled Sync',
         startAt: '2026-12-30T16:00:00Z',
         endAt: '2026-12-30T16:30:00Z',
-        busyStatus: 'cancelled',
+        busyStatus: 'Cancelled',
       },
     ],
   });

@@ -123,15 +123,15 @@ test('chrono.js pure helpers compute 70% cap and detect external recipients', as
   assert.equal(open.length, 3);
   assert.equal(open[0].startAt, '2026-12-11T16:00:00.000Z');
 
-  // Cancelled events are ignored identically to free events (#111).
+  // Cancelled events (case-insensitive) are ignored identically to free events (#111).
   const loadWithCancelled = chrono.computeLoadPct([
-    { startAt: '2026-12-11T10:00:00Z', endAt: '2026-12-11T16:00:00Z', busyStatus: 'cancelled' },
+    { startAt: '2026-12-11T10:00:00Z', endAt: '2026-12-11T16:00:00Z', busyStatus: 'Cancelled' },
     { startAt: '2026-12-11T16:00:00Z', endAt: '2026-12-11T17:00:00Z', busyStatus: 'busy' },
   ]);
   assert.equal(loadWithCancelled.busyMinutes, 60);
   assert.equal(loadWithCancelled.overCap, false);
   const openWithCancelled = chrono.deriveOpenSlots(
-    [{ startAt: '2026-12-11T15:00:00Z', endAt: '2026-12-11T16:00:00Z', busyStatus: 'cancelled' }],
+    [{ startAt: '2026-12-11T15:00:00Z', endAt: '2026-12-11T16:00:00Z', busyStatus: 'CANCELLED' }],
     Date.parse('2026-12-11T15:00:00Z'),
   );
   assert.equal(openWithCancelled[0].startAt, '2026-12-11T15:00:00.000Z');

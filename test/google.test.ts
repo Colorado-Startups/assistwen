@@ -397,9 +397,10 @@ END:VCALENDAR</c:calendar-data></prop></propstat></response>
 });
 
 test('GOOGLE_LEAST_SCOPES includes minimum calendar.freebusy and queryGoogleFreeBusy surfaces 403 and per-calendar errors (#78)', async () => {
-  assert.ok(GOOGLE_LEAST_SCOPES.includes('https://www.googleapis.com/auth/calendar.freebusy'));
-  assert.ok(!GOOGLE_LEAST_SCOPES.includes('https://www.googleapis.com/auth/calendar' as (typeof GOOGLE_LEAST_SCOPES)[number]));
-  assert.ok(!GOOGLE_LEAST_SCOPES.includes('https://www.googleapis.com/auth/calendar.readonly' as (typeof GOOGLE_LEAST_SCOPES)[number]));
+  const leastScopes = new Set<string>(GOOGLE_LEAST_SCOPES);
+  assert.ok(leastScopes.has('https://www.googleapis.com/auth/calendar.freebusy'));
+  assert.ok(!leastScopes.has('https://www.googleapis.com/auth/calendar'));
+  assert.ok(!leastScopes.has('https://www.googleapis.com/auth/calendar.readonly'));
 
   const authUrl = new URL(
     buildGoogleAuthUrl({
@@ -409,8 +410,8 @@ test('GOOGLE_LEAST_SCOPES includes minimum calendar.freebusy and queryGoogleFree
       codeChallenge: 'c'.repeat(43),
     }),
   );
-  const scopes = (authUrl.searchParams.get('scope') ?? '').split(' ');
-  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.freebusy'));
+  const scopes = new Set((authUrl.searchParams.get('scope') ?? '').split(' '));
+  assert.ok(scopes.has('https://www.googleapis.com/auth/calendar.freebusy'));
 
   const okFetch = (async () =>
     new Response(

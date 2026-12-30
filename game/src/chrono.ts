@@ -4,13 +4,15 @@ export interface ChronoEventInput {
   readonly busyStatus?: string;
 }
 
+const skip = (s?: string) => /^(free|cancelled)$/i.test(s || '');
+
 export function computeLoadPct(
   events: readonly ChronoEventInput[],
   workMinutes = 480,
 ): { readonly pct: number; readonly overCap: boolean; readonly busyMinutes: number } {
   let busy = 0;
   for (const ev of events) {
-    if (ev.busyStatus === 'free' || ev.busyStatus === 'cancelled') continue;
+    if (skip(ev.busyStatus)) continue;
     const ms = Math.max(0, Date.parse(ev.endAt) - Date.parse(ev.startAt));
     if (Number.isFinite(ms)) busy += ms / 60000;
   }
@@ -48,7 +50,7 @@ export function deriveOpenSlots(
 ): Array<{ readonly startAt: string; readonly endAt: string }> {
   const base = Math.ceil(nowMs / 1_800_000) * 1_800_000;
   const busy = events
-    .filter((e) => e.busyStatus !== 'free' && e.busyStatus !== 'cancelled')
+    .filter((e) => !skip(e.busyStatus))
     .map((e) => [Date.parse(e.startAt), Date.parse(e.endAt)] as const)
     .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e));
   const out: Array<{ readonly startAt: string; readonly endAt: string }> = [];
