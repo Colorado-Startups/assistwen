@@ -799,6 +799,41 @@ test('Recall Undo cancels /api/triage, /api/contacts, and /api/persona writes, s
     await modals.flushPendingRecall(state, host);
     assert.equal(posted.length, beforeCount);
     assert.equal(state.focusCharters[0]?.protected, true);
+
+    // 7. Partial-failure ordering: queueAction posts /api/triage FIRST and skips extraCommit on failure,
+    //    and commit failure reverts only XP delta without burning accuracy_shield or wiping chain.
+    const shieldedBefore = state.spire.accuracy_shield;
+    let extraCalled = false;
+    let extraUndone = false;
+    const origPost2 = host.post;
+    host.post = async (p: string, body: unknown): Promise<unknown> => {
+      posted.push({ path: p, body: body as Record<string, unknown> });
+      if (p === '/api/triage') return null;
+      return { ok: true };
+    };
+    const chainBeforeFail = state.chain;
+    const xpBeforeFail = state.spire.clarity_xp;
+    await modals.queueAction(
+      state,
+      host,
+      'reply',
+      'Failing Triage',
+      'Body',
+      'Swift Reply',
+      30,
+      1.5,
+      'reply',
+      () => { extraUndone = true; },
+      undefined,
+      async () => { extraCalled = true; },
+    );
+    await modals.flushPendingRecall(state, host);
+    host.post = origPost2;
+    assert.equal(extraCalled, false, 'extraCommit (/api/persona) must not run when /api/triage fails');
+    assert.equal(extraUndone, true);
+    assert.equal(state.spire.clarity_xp, xpBeforeFail);
+    assert.equal(state.spire.accuracy_shield, shieldedBefore, 'commit failure must not burn accuracy_shield');
+    assert.equal(state.chain, chainBeforeFail + 1, 'commit failure must not rewind chain');
   } finally {
     if (state.timer) clearInterval(state.timer);
   }
