@@ -1,7 +1,7 @@
 {
   "name": "assistwen",
   "mcpName": "io.github.Colorado-Startups/assistwen",
-  "version": "1.1.0",
+  "version": "2.0.1",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Local-first gamified Executive Assistant for Inbox Zero, Chrono Calendar scheduling, contacts, and drive scroll attachments. Indexes mailboxes into SQLite + FTS5, connects AI over MCP, and guards sends behind owner approval.",
@@ -13,6 +13,7 @@
   },
   "files": [
     "dist/",
+    "src/",
     "coaches/",
     "game/public/",
     "plugin/",

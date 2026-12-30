@@ -228,10 +228,11 @@ test('stripJsoncComments preserves string contents, server.json matches MCP Regi
   assert.equal(parsed.msg, '[a, ]');
   assert.match(mergeGooseYaml('', 'https://spire.example.workers.dev/mcp'), /uri: https:\/\/spire\.example\.workers\.dev\/mcp/);
 
+  const pkgJson = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
   const serverJson = JSON.parse(fs.readFileSync('server.json', 'utf8'));
   assert.equal(serverJson.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
   assert.equal(serverJson.name, 'io.github.Colorado-Startups/assistwen');
-  assert.equal(serverJson.version, '1.1.0');
+  assert.equal(serverJson.version, pkgJson.version);
   assert.ok(serverJson.description.length <= 100);
   assert.equal(serverJson.remotes[0].type, 'streamable-http');
   assert.equal(serverJson.remotes[0].url, 'https://{mcp_host}/mcp');

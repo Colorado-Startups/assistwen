@@ -193,7 +193,7 @@ function registerWriteTools(server: McpServer, db: DB): void {
 }
 
 export function buildServer(db: DB, identity: IdentityConfig = loadIdentityConfig()): McpServer {
-  const server = new McpServer({ name: 'assistwen', version: '1.1.0' });
+  const server = new McpServer({ name: 'assistwen', version: '2.0.1' });
   registerReadTools(server, db, identity);
   registerWriteTools(server, db);
   return server;
