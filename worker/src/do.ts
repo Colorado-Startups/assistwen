@@ -180,6 +180,7 @@ interface ProviderSyncConfig {
   deltaLink?: string;
   pendingMessageIds?: string[];
   maxMessages?: number;
+  configVersion?: number;
 }
 
 interface GitHubVaultConfig {
@@ -238,7 +239,13 @@ export class AssistwenSpire {
   private readonly env: WorkerEnvSecrets;
   private readonly wsFactory?: WebSocketPairFactory;
   private readonly fetchFn: typeof fetch;
-  private accessTokenCache: { provider: string; token: string; expiresAtMs: number } | null = null;
+  private accessTokenCache: {
+    provider: string;
+    clientId: string;
+    tokenUrl: string;
+    token: string;
+    expiresAtMs: number;
+  } | null = null;
 
   constructor(
     ctx: DurableContextLike,
@@ -716,34 +723,55 @@ export class AssistwenSpire {
     return true;
   }
 
+  private commitProviderCursorIfCurrent(
+    expectedVersion: number,
+    updater: (latest: ProviderSyncConfig) => ProviderSyncConfig,
+  ): boolean {
+    return this.sql.transaction(() => {
+      const latest = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
+      if (!latest || (latest.configVersion ?? 0) !== expectedVersion) {
+        return false;
+      }
+      const next = updater(latest);
+      this.writeMetaJson('provider_sync_config', { ...next, configVersion: expectedVersion });
+      return true;
+    });
+  }
+
   private async resolveEdgeBearer(cfg: ProviderSyncConfig, provider: 'google' | 'microsoft'): Promise<string> {
+    const clientId = cfg.clientId?.trim() ?? '';
+    const tokenUrl =
+      cfg.tokenUrl?.trim() ||
+      (provider === 'microsoft'
+        ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
+        : 'https://oauth2.googleapis.com/token');
     const cachedValid =
       this.accessTokenCache !== null &&
       this.accessTokenCache.provider === provider &&
+      this.accessTokenCache.clientId === clientId &&
+      this.accessTokenCache.tokenUrl === tokenUrl &&
       Date.now() < this.accessTokenCache.expiresAtMs - 60_000;
     if (cachedValid) return this.accessTokenCache!.token;
 
     const refreshToken = (
       provider === 'microsoft' ? this.env.MICROSOFT_REFRESH_TOKEN : this.env.GOOGLE_REFRESH_TOKEN
     )?.trim() ?? '';
-    if (!refreshToken || !cfg.clientId?.trim()) return '';
+    if (!refreshToken || !clientId) return '';
 
     const clientSecret = (
       provider === 'microsoft' ? this.env.MICROSOFT_CLIENT_SECRET : this.env.GOOGLE_CLIENT_SECRET
     )?.trim() || undefined;
     const refreshed = await refreshAccessToken(this.fetchFn, {
-      tokenUrl:
-        cfg.tokenUrl?.trim() ||
-        (provider === 'microsoft'
-          ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-          : 'https://oauth2.googleapis.com/token'),
+      tokenUrl,
       allowedHosts: provider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS,
-      clientId: cfg.clientId.trim(),
+      clientId,
       ...(clientSecret ? { clientSecret } : {}),
       refreshToken,
     });
     this.accessTokenCache = {
       provider,
+      clientId,
+      tokenUrl,
       token: refreshed.accessToken,
       expiresAtMs: Date.now() + refreshed.expiresIn * 1000,
     };
@@ -759,6 +787,7 @@ export class AssistwenSpire {
     nowIso: string,
     weekAheadIso: string,
     personaSynced: boolean,
+    expectedVersion: number,
   ): Promise<Record<string, unknown>> {
     const delta = await fetchGraphInboxDelta(this.fetchFn, bearer, cfg.deltaLink, maxMessages);
     const removedMessageIds = delta.messages.filter((m) => m.removed && m.id).map((m) => m.id);
@@ -803,8 +832,11 @@ export class AssistwenSpire {
       ...(calendarSynced ? { calendarSyncWindow: { provider: 'microsoft', startAt: nowIso, endAt: weekAheadIso } } : {}),
     });
     if (delta.deltaLink) {
-      cfg.deltaLink = delta.deltaLink;
-      this.writeMetaJson('provider_sync_config', cfg);
+      const nextDeltaLink = delta.deltaLink;
+      this.commitProviderCursorIfCurrent(expectedVersion, (latest) => ({
+        ...latest,
+        deltaLink: nextDeltaLink,
+      }));
     }
     return { ok: true, provider: 'microsoft', ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
   }
@@ -955,6 +987,7 @@ export class AssistwenSpire {
     nowIso: string,
     weekAheadIso: string,
     personaSynced: boolean,
+    expectedVersion: number,
   ): Promise<Record<string, unknown>> {
     const fetched = await this.fetchGmailBatchWithCursor(cfg, bearer, maxMessages, initialAddress);
     const messages = this.mapGoogleRawMessages(fetched.rawMessages, fetched.address, maxMessages);
@@ -971,12 +1004,14 @@ export class AssistwenSpire {
       ...(calendarSynced ? { calendarSyncWindow: { provider: 'google', startAt: nowIso, endAt: weekAheadIso } } : {}),
     });
 
-    const updatedCfg: ProviderSyncConfig = { ...cfg, address: fetched.address };
-    if (fetched.nextHistoryId) updatedCfg.historyId = fetched.nextHistoryId;
-    else delete updatedCfg.historyId;
-    if (fetched.nextPendingIds.length > 0) updatedCfg.pendingMessageIds = fetched.nextPendingIds;
-    else delete updatedCfg.pendingMessageIds;
-    this.writeMetaJson('provider_sync_config', updatedCfg);
+    this.commitProviderCursorIfCurrent(expectedVersion, (latest) => {
+      const updatedCfg: ProviderSyncConfig = { ...latest, address: fetched.address };
+      if (fetched.nextHistoryId) updatedCfg.historyId = fetched.nextHistoryId;
+      else delete updatedCfg.historyId;
+      if (fetched.nextPendingIds.length > 0) updatedCfg.pendingMessageIds = fetched.nextPendingIds;
+      else delete updatedCfg.pendingMessageIds;
+      return updatedCfg;
+    });
 
     return { ok: true, provider: 'google', ...batch, ...(personaSynced ? { personaSynced: true } : {}) };
   }
@@ -988,6 +1023,7 @@ export class AssistwenSpire {
     if (!cfg) {
       return { ok: true, syncedMessages: 0, skipped: 'no-provider-token', ...(personaSynced ? { personaSynced: true } : {}) };
     }
+    const expectedVersion = cfg.configVersion ?? 0;
     const provider = cfg.provider === 'microsoft' ? 'microsoft' : 'google';
     const bearer = await this.resolveEdgeBearer(cfg, provider);
     if (!bearer) {
@@ -1000,9 +1036,9 @@ export class AssistwenSpire {
     const weekAheadIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
 
     if (provider === 'microsoft') {
-      return this.runMicrosoftEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced);
+      return this.runMicrosoftEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced, expectedVersion);
     }
-    return this.runGoogleEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced);
+    return this.runGoogleEdgeSync(cfg, bearer, accountId, address, maxMessages, nowIso, weekAheadIso, personaSynced, expectedVersion);
   }
 
   private handleWebSocketUpgrade(u: URL): Response {
@@ -1200,13 +1236,18 @@ export class AssistwenSpire {
     return json({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: record.scope });
   }
 
-  private configureProviderSync(b: Record<string, unknown>): { configured: boolean; error?: Response } {
+  private prepareProviderSyncConfig(b: Record<string, unknown>): {
+    configured: boolean;
+    nextCfg?: ProviderSyncConfig;
+    authKeyChanged: boolean;
+    error?: Response;
+  } {
     const keys = ['provider', 'clientId', 'accountId', 'address', 'tokenUrl', 'maxMessages'];
-    if (!keys.some((k) => b[k] !== undefined)) return { configured: false };
+    if (!keys.some((k) => b[k] !== undefined)) return { configured: false, authKeyChanged: false };
     const prev = this.readMetaJson<ProviderSyncConfig>('provider_sync_config');
     const rawProvider = b['provider'] ?? prev?.provider ?? 'google';
     if (rawProvider !== 'google' && rawProvider !== 'microsoft') {
-      return { configured: false, error: json({ ok: false, error: 'invalid_provider' }, 400) };
+      return { configured: false, authKeyChanged: false, error: json({ ok: false, error: 'invalid_provider' }, 400) };
     }
     const trimStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     const accountId = trimStr(b['accountId']) ?? prev?.accountId ?? 'primary';
@@ -1217,13 +1258,13 @@ export class AssistwenSpire {
       try {
         assertAllowedOrigin(tokenUrl, rawProvider === 'microsoft' ? MS_ALLOWED_HOSTS : GOOGLE_ALLOWED_HOSTS);
       } catch {
-        return { configured: false, error: json({ ok: false, error: 'invalid_token_url' }, 400) };
+        return { configured: false, authKeyChanged: false, error: json({ ok: false, error: 'invalid_token_url' }, 400) };
       }
     }
     let maxMessages = prev?.maxMessages;
     if (b['maxMessages'] !== undefined) {
       if (typeof b['maxMessages'] !== 'number' || !Number.isFinite(b['maxMessages'])) {
-        return { configured: false, error: json({ ok: false, error: 'invalid_max_messages' }, 400) };
+        return { configured: false, authKeyChanged: false, error: json({ ok: false, error: 'invalid_max_messages' }, 400) };
       }
       maxMessages = Math.min(EDGE_SYNC_MAX_MESSAGES, Math.max(1, Math.trunc(b['maxMessages'])));
     }
@@ -1238,12 +1279,20 @@ export class AssistwenSpire {
       ...(sameTarget && prev?.historyId ? { historyId: prev.historyId } : {}),
       ...(sameTarget && prev?.deltaLink ? { deltaLink: prev.deltaLink } : {}),
       ...(sameTarget && prev?.pendingMessageIds ? { pendingMessageIds: prev.pendingMessageIds } : {}),
+      configVersion: (prev?.configVersion ?? 0) + 1,
     };
-    this.writeMetaJson('provider_sync_config', nextCfg);
-    return { configured: true };
+    const authKeyChanged =
+      (prev?.provider ?? '') !== rawProvider ||
+      (prev?.clientId ?? '') !== (clientId ?? '') ||
+      (prev?.tokenUrl ?? '') !== (tokenUrl ?? '');
+    return { configured: true, nextCfg, authKeyChanged };
   }
 
-  private configureGitHubVault(vSource: Record<string, unknown>): { configured: boolean; error?: Response } {
+  private prepareGitHubVaultConfig(vSource: Record<string, unknown>): {
+    configured: boolean;
+    nextVault?: GitHubVaultConfig;
+    error?: Response;
+  } {
     const keys = ['repo', 'branch', 'styleUrl', 'initiativesUrl'];
     if (!keys.some((k) => vSource[k] !== undefined)) return { configured: false };
     const nextVault: GitHubVaultConfig = {};
@@ -1272,8 +1321,7 @@ export class AssistwenSpire {
         return clean;
       });
     if (err) return { configured: false, error: err };
-    this.writeMetaJson('github_vault_config', nextVault);
-    return { configured: true };
+    return { configured: true, nextVault };
   }
 
   private async handleLinkConfigure(request: Request): Promise<Response> {
@@ -1290,10 +1338,21 @@ export class AssistwenSpire {
         }
       }
     }
-    const providerRes = this.configureProviderSync(b);
+    const providerRes = this.prepareProviderSyncConfig(b);
     if (providerRes.error) return providerRes.error;
-    const vaultRes = this.configureGitHubVault(nestedVault ?? b);
+    const vaultRes = this.prepareGitHubVaultConfig(nestedVault ?? b);
     if (vaultRes.error) return vaultRes.error;
+    this.sql.transaction(() => {
+      if (providerRes.nextCfg) {
+        this.writeMetaJson('provider_sync_config', providerRes.nextCfg);
+      }
+      if (vaultRes.nextVault) {
+        this.writeMetaJson('github_vault_config', vaultRes.nextVault);
+      }
+    });
+    if (providerRes.authKeyChanged) {
+      this.accessTokenCache = null;
+    }
     return json({ ok: true, providerConfigured: providerRes.configured, vaultConfigured: vaultRes.configured });
   }
 

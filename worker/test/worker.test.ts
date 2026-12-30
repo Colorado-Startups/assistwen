@@ -3259,3 +3259,272 @@ test('GET /api/calendar omits cancelled events from display and slot blocking (#
   assert.equal(calJson.slots.length, 3);
   assert.equal(calJson.slots[0]!.startAt, '2026-12-30T16:00:00.000Z');
 });
+
+test('/link/configure validates provider and GitHub Vault atomically without partial persistence (#80)', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const configure = async (payload: Record<string, unknown>) => {
+    const body = JSON.stringify(payload);
+    return worker.fetch(
+      new Request('https://spire.example.com/link/configure', {
+        method: 'POST',
+        headers: {
+          'x-assistwen-ts': ts,
+          'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, body),
+        },
+        body,
+      }),
+      env,
+    );
+  };
+  const readMeta = (key: string) => {
+    const row = spire.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+    return row ? (JSON.parse(row.value) as Record<string, unknown>) : null;
+  };
+
+  assert.equal((await configure({ provider: 'google', clientId: 'cid-initial', maxMessages: 20 })).status, 200);
+  const initialProvider = readMeta('provider_sync_config')!;
+  spire.sql.run(
+    "INSERT INTO meta (key, value) VALUES ('provider_sync_config', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    JSON.stringify({ ...initialProvider, historyId: 'hist-keep-1' }),
+  );
+  assert.equal((await configure({ githubVault: { repo: 'example-org/vault-repo', branch: 'main' } })).status, 200);
+
+  // Valid provider + invalid Vault -> 400, provider maxMessages=20 and historyId preserved.
+  const badVaultRes = await configure({
+    maxMessages: 5,
+    githubVault: { repo: 'not/a/valid/repo' },
+  });
+  assert.equal(badVaultRes.status, 400);
+  const afterBadVault = readMeta('provider_sync_config')!;
+  assert.equal(afterBadVault['maxMessages'], 20);
+  assert.equal(afterBadVault['historyId'], 'hist-keep-1');
+  assert.equal(readMeta('github_vault_config')?.['repo'], 'example-org/vault-repo');
+
+  // Invalid provider + valid Vault -> 400, existing Vault repo preserved.
+  const badProviderRes = await configure({
+    maxMessages: Number.NaN,
+    githubVault: { repo: 'example-org/should-not-write', branch: 'main' },
+  });
+  assert.equal(badProviderRes.status, 400);
+  assert.equal(readMeta('github_vault_config')?.['repo'], 'example-org/vault-repo');
+  assert.equal(readMeta('provider_sync_config')?.['maxMessages'], 20);
+});
+
+test('/link/configure invalidates accessTokenCache when clientId or tokenUrl changes for same provider (#113)', async () => {
+  const tokenCalls: Array<{ url: string; clientId: string }> = [];
+  let tokenSeq = 0;
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const u = new URL(url);
+    if (u.pathname === '/token' || u.pathname === '/o/oauth2/token') {
+      tokenSeq += 1;
+      const params = new URLSearchParams(String(init?.body ?? ''));
+      tokenCalls.push({ url, clientId: params.get('client_id') ?? '' });
+      return new Response(
+        JSON.stringify({ access_token: `tok-${tokenSeq}`, expires_in: 3600 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (u.hostname === 'gmail.googleapis.com' && u.pathname.endsWith('/profile')) {
+      return new Response(JSON.stringify({ emailAddress: 'owner@example.com', historyId: '100' }));
+    }
+    if (u.hostname === 'gmail.googleapis.com' && u.pathname.endsWith('/messages')) {
+      return new Response(JSON.stringify({ messages: [] }));
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname.includes('/calendar/')) {
+      return new Response(JSON.stringify({ items: [] }));
+    }
+    if (u.hostname === 'people.googleapis.com') {
+      return new Response(JSON.stringify({ connections: [] }));
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx, { GOOGLE_REFRESH_TOKEN: 'ref-tok' }, undefined, mockFetch);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const configure = async (payload: Record<string, unknown>) => {
+    const body = JSON.stringify(payload);
+    return worker.fetch(
+      new Request('https://spire.example.com/link/configure', {
+        method: 'POST',
+        headers: {
+          'x-assistwen-ts': ts,
+          'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, body),
+        },
+        body,
+      }),
+      env,
+    );
+  };
+  const syncNow = () =>
+    worker.fetch(
+      new Request('https://spire.example.com/api/sync-now', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
+      }),
+      env,
+    );
+
+  assert.equal((await configure({ provider: 'google', clientId: 'cid-1' })).status, 200);
+  assert.equal((await syncNow()).status, 200);
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(tokenCalls[0]?.clientId, 'cid-1');
+
+  // Unchanged config reuses cached token.
+  assert.equal((await syncNow()).status, 200);
+  assert.equal(tokenCalls.length, 1);
+
+  // Changing clientId invalidates cache and refreshes with cid-2.
+  assert.equal((await configure({ provider: 'google', clientId: 'cid-2' })).status, 200);
+  assert.equal((await syncNow()).status, 200);
+  assert.equal(tokenCalls.length, 2);
+  assert.equal(tokenCalls[1]?.clientId, 'cid-2');
+
+  // Changing tokenUrl invalidates cache and refreshes against the new allowed endpoint.
+  assert.equal(
+    (await configure({ provider: 'google', tokenUrl: 'https://accounts.google.com/o/oauth2/token' })).status,
+    200,
+  );
+  assert.equal((await syncNow()).status, 200);
+  assert.equal(tokenCalls.length, 3);
+  assert.equal(tokenCalls[2]?.url, 'https://accounts.google.com/o/oauth2/token');
+});
+
+test('in-flight Google and Microsoft syncs do not overwrite newer accepted /link/configure settings (#81)', async () => {
+  const makeDeferred = () => {
+    let release!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    return { gate, entered, release, markEntered };
+  };
+
+  // --- Google paused fetch vs accepted maxMessages update + resetCursors ---
+  let pauseGoogle = true;
+  const googlePause = makeDeferred();
+  const googleFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'oauth2.googleapis.com') {
+      return new Response(JSON.stringify({ access_token: 'g-tok', expires_in: 3600 }));
+    }
+    if (u.hostname === 'gmail.googleapis.com' && u.pathname.endsWith('/profile')) {
+      if (pauseGoogle) {
+        pauseGoogle = false;
+        googlePause.markEntered();
+        await googlePause.gate;
+      }
+      return new Response(JSON.stringify({ emailAddress: 'owner@example.com', historyId: 'stale-999' }));
+    }
+    if (u.hostname === 'gmail.googleapis.com' && u.pathname.endsWith('/messages')) {
+      return new Response(JSON.stringify({ messages: [] }));
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname.includes('/calendar/')) {
+      return new Response(JSON.stringify({ items: [] }));
+    }
+    if (u.hostname === 'people.googleapis.com') {
+      return new Response(JSON.stringify({ connections: [] }));
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const gCtx = createMemoryDurableContext();
+  const gSpire = new AssistwenSpire(gCtx, { GOOGLE_REFRESH_TOKEN: 'g-ref' }, undefined, googleFetch);
+  const gEnv = makeEnv(gSpire);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const postCfg = async (env: ReturnType<typeof makeEnv>, payload: Record<string, unknown>) => {
+    const body = JSON.stringify(payload);
+    return worker.fetch(
+      new Request('https://spire.example.com/link/configure', {
+        method: 'POST',
+        headers: {
+          'x-assistwen-ts': ts,
+          'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, body),
+        },
+        body,
+      }),
+      env,
+    );
+  };
+  const readCfg = (spire: AssistwenSpire) =>
+    JSON.parse(
+      spire.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'provider_sync_config'")[0]!.value,
+    ) as Record<string, unknown>;
+
+  assert.equal((await postCfg(gEnv, { provider: 'google', clientId: 'cid-g', maxMessages: 20 })).status, 200);
+  const inFlightGoogle = worker.fetch(
+    new Request('https://spire.example.com/api/sync-now', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gEnv.MCP_BEARER_TOKEN}` },
+    }),
+    gEnv,
+  );
+  await googlePause.entered;
+  assert.equal((await postCfg(gEnv, { maxMessages: 5, resetCursors: true })).status, 200);
+  googlePause.release();
+  assert.equal((await inFlightGoogle).status, 200);
+
+  const afterRacedGoogle = readCfg(gSpire);
+  assert.equal(afterRacedGoogle['maxMessages'], 5);
+  assert.equal(afterRacedGoogle['historyId'], undefined);
+
+  // Uncontended Google sync still advances historyId.
+  const okGoogle = await worker.fetch(
+    new Request('https://spire.example.com/api/sync-now', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${gEnv.MCP_BEARER_TOKEN}` },
+    }),
+    gEnv,
+  );
+  assert.equal(okGoogle.status, 200);
+  assert.equal(readCfg(gSpire)['historyId'], 'stale-999');
+
+  // --- Microsoft paused fetch vs accepted maxMessages + provider switch ---
+  let pauseMs = true;
+  const msPause = makeDeferred();
+  const msFetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'login.microsoftonline.com') {
+      return new Response(JSON.stringify({ access_token: 'ms-tok', expires_in: 3600 }));
+    }
+    if (u.hostname === 'graph.microsoft.com' && u.pathname.includes('/messages/delta')) {
+      if (pauseMs) {
+        pauseMs = false;
+        msPause.markEntered();
+        await msPause.gate;
+      }
+      return new Response(
+        JSON.stringify({ value: [], '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/delta?token=stale' }),
+      );
+    }
+    if (u.hostname === 'graph.microsoft.com' && u.pathname.includes('/calendarView')) {
+      return new Response(JSON.stringify({ value: [] }));
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const mCtx = createMemoryDurableContext();
+  const mSpire = new AssistwenSpire(mCtx, { MICROSOFT_REFRESH_TOKEN: 'ms-ref' }, undefined, msFetch);
+  const mEnv = makeEnv(mSpire);
+  assert.equal((await postCfg(mEnv, { provider: 'microsoft', clientId: 'cid-ms', maxMessages: 20 })).status, 200);
+  const inFlightMs = worker.fetch(
+    new Request('https://spire.example.com/api/sync-now', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${mEnv.MCP_BEARER_TOKEN}` },
+    }),
+    mEnv,
+  );
+  await msPause.entered;
+  assert.equal((await postCfg(mEnv, { provider: 'google', maxMessages: 7, resetCursors: true })).status, 200);
+  msPause.release();
+  assert.equal((await inFlightMs).status, 200);
+
+  const afterRacedMs = readCfg(mSpire);
+  assert.equal(afterRacedMs['provider'], 'google');
+  assert.equal(afterRacedMs['maxMessages'], 7);
+  assert.equal(afterRacedMs['deltaLink'], undefined);
+});
