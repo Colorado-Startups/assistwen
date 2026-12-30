@@ -134,7 +134,7 @@ async function bootstrap(): Promise<void> {
   const [h, cal, co, pe, pu, sc, ap] = await Promise.all('hand,calendar,contacts,persona,deck-purity,scrolls,approvals'.split(',').map((p) => api<Record<string, unknown>>(`/api/${p}`)));
   if (h?.['hand']) S.hand = h['hand'] as HandItem[];
   if (cal?.['events']) S.events = cal['events'] as CalEvent[];
-  S.slots = (cal?.['slots'] as SlotItem[] | undefined)?.length ? (cal!['slots'] as SlotItem[]) : deriveOpenSlots(busy());
+  S.slots = Array.isArray(cal?.['slots']) ? (cal['slots'] as SlotItem[]) : deriveOpenSlots(busy());
   if (co?.['contacts']) S.contacts = (co['contacts'] as Array<DemoContact & { threadCount?: number; lastContactAt?: string }>).map((c) => ({ ...c, replyCount: c.replyCount ?? c.threadCount ?? 0, lastReplyAt: c.lastReplyAt ?? c.lastContactAt ?? '' }));
   const p = pe?.['persona'] as Record<string, unknown> | undefined;
   if (p) {

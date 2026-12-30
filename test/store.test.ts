@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb, openSql, logAction } from '../src/store/db.ts';
 import { durableSql, type DurableStorage, type SqlValue } from '../src/store/sql.ts';
@@ -401,4 +404,75 @@ test('ownerHasRepliedTo and senderHistory match exact normalized addresses and r
   const nanHand = listEligibleHandRows(opened.sql, { limit: Number.NaN });
   assert.equal(nanHand.length, 1);
   opened.close();
+});
+
+test('openDb opens an initialized WAL database for reads during an active BEGIN IMMEDIATE writer (#69)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistwen-sqlite-lock-'));
+  const dbPath = join(dir, 'mail.db');
+  let connA: DatabaseSync | undefined;
+  let connB: DatabaseSync | undefined;
+  try {
+    connA = openDb(dbPath);
+    connA.prepare("INSERT INTO accounts (id, address, kind) VALUES ('primary', 'owner@example.com', 'imap')").run();
+    upsertMessage(connA, msg({
+      accountId: 'primary',
+      messageId: '<committed@example.org>',
+      subject: 'Committed Sync Message',
+      bodyText: 'Visible while writer holds lock.',
+    }));
+    assert.equal(statSync(dbPath).mode & 0o777, 0o600);
+
+    connA.exec('BEGIN IMMEDIATE');
+    upsertMessage(connA, msg({
+      accountId: 'primary',
+      messageId: '<uncommitted@example.org>',
+      subject: 'Uncommitted Sync Message',
+      bodyText: 'Not yet visible to reader.',
+    }));
+
+    connB = openDb(dbPath);
+    const fk = connB.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
+    assert.equal(fk.foreign_keys, 1);
+
+    const beforeCommit = connB.prepare('SELECT message_id FROM messages ORDER BY message_id').all() as { message_id: string }[];
+    assert.deepEqual(beforeCommit.map((r) => r.message_id), ['<committed@example.org>']);
+
+    const hits = search(connB, 'Visible') as { snip: string }[];
+    assert.equal(hits.length, 1);
+
+    connA.exec('COMMIT');
+    const afterCommit = connB.prepare('SELECT message_id FROM messages ORDER BY message_id').all() as { message_id: string }[];
+    assert.deepEqual(afterCommit.map((r) => r.message_id), ['<committed@example.org>', '<uncommitted@example.org>']);
+  } finally {
+    connB?.close();
+    connA?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('openDb upgrades an older schema_version database and initializes fresh on-disk databases (#69)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistwen-sqlite-upgrade-'));
+  const dbPath = join(dir, 'mail.db');
+  let db1: DatabaseSync | undefined;
+  let db2: DatabaseSync | undefined;
+  try {
+    db1 = openDb(dbPath);
+    db1.prepare("UPDATE meta SET value = '2' WHERE key = 'schema_version'").run();
+    db1.exec('DROP TABLE persona_profile');
+    db1.close();
+    db1 = undefined;
+
+    db2 = openDb(dbPath);
+    const ver = db2.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string };
+    assert.equal(ver.value, SCHEMA_VERSION);
+    db2.prepare(
+      "INSERT INTO persona_profile (id, initiatives_md, style_md, standing_replies_json, style_attunement_pct, active_jokers_json, rest_days_json, updated_at) VALUES (1, '', '', '{}', 80, '[\"dawn_shield\"]', '[]', '2026-12-30T16:00:00Z')",
+    ).run();
+    const row = db2.prepare('SELECT style_attunement_pct FROM persona_profile WHERE id = 1').get() as { style_attunement_pct: number };
+    assert.equal(row.style_attunement_pct, 80);
+  } finally {
+    db2?.close();
+    db1?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

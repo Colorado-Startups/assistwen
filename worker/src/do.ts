@@ -7,6 +7,7 @@ import {
   decideApproval,
   enqueueApproval,
   getPersonaProfile,
+  listCalendarWindow,
   listEligibleHandRows,
   listVipContacts,
   threadKeyFor,
@@ -16,7 +17,7 @@ import {
   upsertScrollManifest,
 } from '../../src/store/messages.ts';
 import { handleMcpRequest } from './mcp.ts';
-import { suggestThreeSlots } from '../../src/calendar/chrono.ts';
+import { DEFAULT_FOCUS_CHARTER, suggestThreeSlots } from '../../src/calendar/chrono.ts';
 import { assertAllowedOrigin, refreshAccessToken } from '../../src/providers/pkce.ts';
 import {
   GOOGLE_ALLOWED_HOSTS,
@@ -1366,6 +1367,33 @@ export class AssistwenSpire {
     return null;
   }
 
+  private loadCalendarBusyForWindow(
+    winStartMs: number,
+    winEndMs: number,
+    bufferMinutes = DEFAULT_FOCUS_CHARTER.bufferMinutes,
+  ): Array<{ startAt: string; endAt: string; busyStatus: string }> {
+    const bufferMs = Math.max(0, bufferMinutes) * 60_000;
+    // Widen SQL prefilter by 24h + buffer so legacy non-UTC offset rows (up to +/-14h),
+    // ongoing events, and buffer-adjacent events are never excluded by text comparison.
+    const padMs = 86_400_000 + bufferMs;
+    const padStartIso = new Date(winStartMs - padMs).toISOString();
+    const padEndIso = new Date(winEndMs + padMs).toISOString();
+    const rows = listCalendarWindow(this.sql, padStartIso, padEndIso);
+    const out: Array<{ startAt: string; endAt: string; busyStatus: string }> = [];
+    for (const row of rows) {
+      const sMs = Date.parse(String(row['start_at']));
+      const eMs = Date.parse(String(row['end_at']));
+      if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
+      if (eMs + bufferMs <= winStartMs || sMs - bufferMs >= winEndMs) continue;
+      out.push({
+        startAt: new Date(sMs).toISOString(),
+        endAt: new Date(eMs).toISOString(),
+        busyStatus: String(row['busy_status'] ?? 'busy'),
+      });
+    }
+    return out;
+  }
+
   private handleApiGetRoute(u: URL): Response | null {
     if (u.pathname === '/api/spire') {
       const prof = this.sql.all('SELECT clarity_xp, rank_key, streak_days, accuracy_shield, culls_count FROM game_profile WHERE id = 1')[0];
@@ -1379,8 +1407,9 @@ export class AssistwenSpire {
         event_uid: string; title: string; start_at: string; end_at: string; busy_status: string;
       }>('SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24');
       const startMs = Date.now();
-      const busy = events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
-      const slots = suggestThreeSlots(busy, new Date(startMs).toISOString(), new Date(startMs + 48 * 3_600_000).toISOString(), 30);
+      const endMs = startMs + 48 * 3_600_000;
+      const busy = this.loadCalendarBusyForWindow(startMs, endMs);
+      const slots = suggestThreeSlots(busy, new Date(startMs).toISOString(), new Date(endMs).toISOString(), 30);
       return json({ events, slots });
     }
     if (u.pathname === '/api/scrolls') {
