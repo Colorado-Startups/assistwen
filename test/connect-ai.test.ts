@@ -44,7 +44,7 @@ test('validates HTTPS MCP endpoints, allows OpenAI/Grok hosts, and rejects .cn a
 test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, YAML, aliases, and uninstall', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-connect-'));
   try {
-    assert.equal(ALLOWED_CLIENTS.length, 13);
+    assert.equal(ALLOWED_CLIENTS.length, 24);
     const url = 'https://spire.example.workers.dev';
 
     // JSONC comment stripping + preserve existing servers + backup creation
