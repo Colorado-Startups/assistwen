@@ -72,7 +72,7 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
 
   assert.match(appJs, /\.\/spire-canvas\.js/);
   assert.match(appJs, /\.\/hud-modals\.js/);
-  assert.match(appJs, /\.\/demo\.js/);
+  assert.doesNotMatch(appJs, /\.\/demo\.js/, 'app.js must never silently import demo.js on failed live reads (#86)');
   assert.match(appJs, /lastContactAt/);
   assert.match(appJs, /senderFilter/);
   assert.match(appJs, /Array\.isArray\(cal\?\.\['slots'\]\)/, 'bootstrap must preserve an empty server slots array instead of recomputing from capped events');
@@ -85,10 +85,15 @@ test('sunlit HUD enforces CSP, light floor, WCAG toggles, Mirror Spire v2 contro
   assert.match(glbJs, /238/);
 
   const bootBlock = appJs.slice(appJs.indexOf('async function bootstrap('));
+  const sessionIdx = bootBlock.indexOf("'/api/session'");
   const spireIdx = bootBlock.indexOf("'/api/spire'");
-  const demoIdx = bootBlock.indexOf('./demo.js');
+  const bootErrIdx = bootBlock.indexOf('applyBootError');
   const promiseAllIdx = bootBlock.indexOf('Promise.all(');
-  assert.ok(spireIdx > 0 && demoIdx > spireIdx && promiseAllIdx > demoIdx, 'bootstrap must probe /api/spire first and fall back to demo.js before Promise.all');
+  assert.ok(sessionIdx > 0 && spireIdx > sessionIdx && bootErrIdx > spireIdx && promiseAllIdx > bootErrIdx, 'bootstrap must probe /api/session and /api/spire and fail closed before Promise.all (#86)');
+  assert.match(modalsJs, /enterDemoMode/);
+  assert.match(html, /id="sessionBtn"/);
+  assert.match(html, /id="authDialog"/);
+  assert.match(html, /id="authDemoBtn"/);
 
   for (const ep of ['spire', 'hand', 'calendar', 'contacts', 'persona', 'deck-purity', 'scrolls', 'approvals']) {
     assert.ok(appJs.includes(ep), `app.js missing bootstrap endpoint ${ep}`);
@@ -203,6 +208,8 @@ test('hud-modals.js Voice Gate, Style Attunement, honest Jokers, Cull Storm, and
     tab: 'hand' as const,
     senderFilter: null as string | null,
     demoMode: true,
+    authMode: 'demo' as const,
+    csrfToken: null as string | null,
     apiError: null as string | null,
     recall: null,
     timer: null,
@@ -240,6 +247,60 @@ test('hud-modals.js Voice Gate, Style Attunement, honest Jokers, Cull Storm, and
   assert.equal(cullState.spire.clarity_xp, xpAfterFirstCull);
   assert.equal(cullState.spire.culls_count, 1);
   if (cullState.timer) clearInterval(cullState.timer);
+});
+
+test('swapJoker fails closed on rejected live write, persists only on confirmation, and updates locally in explicit demo mode (#86)', async () => {
+  const modals = await import(pathToFileURL(path.join(PUBLIC_DIR, 'hud-modals.js')).href);
+  const baseState = (demoMode: boolean) => ({
+    spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
+    ownerDomain: 'example.com',
+    hand: [],
+    events: [],
+    slots: [],
+    scrolls: [],
+    contacts: [],
+    persona: { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] },
+    deckPurityPct: 100,
+    noiseSenders: [],
+    focusCharters: [],
+    jokers: ['dawn_shield', 'vip_beacon', 'chrono_glass'],
+    queue: [],
+    sel: 0,
+    clears: 0,
+    chain: 0,
+    combo: null,
+    tab: 'hand' as const,
+    senderFilter: null,
+    demoMode,
+    authMode: (demoMode ? 'demo' : 'live') as 'demo' | 'live',
+    csrfToken: demoMode ? null : 'csrf-123',
+    apiError: null,
+    recall: null,
+    timer: null,
+  });
+
+  // Live rejection keeps previous jokers untouched.
+  const rejected = baseState(false);
+  const rejectHost = { post: async () => null, setTab: () => {}, render: () => {}, remount: () => {} };
+  const okReject = await modals.swapJoker(rejected, rejectHost, 0);
+  assert.equal(okReject, false);
+  assert.deepEqual(rejected.jokers, ['dawn_shield', 'vip_beacon', 'chrono_glass']);
+
+  // Live confirmation commits new joker.
+  const confirmed = baseState(false);
+  const confirmHost = { post: async () => ({ ok: true }), setTab: () => {}, render: () => {}, remount: () => {} };
+  const okConfirm = await modals.swapJoker(confirmed, confirmHost, 0);
+  assert.equal(okConfirm, true);
+  assert.notEqual(confirmed.jokers[0], 'dawn_shield');
+
+  // Explicit demo mode updates locally without posting.
+  const demo = baseState(true);
+  let demoPosts = 0;
+  const demoHost = { post: async () => { demoPosts += 1; return null; }, setTab: () => {}, render: () => {}, remount: () => {} };
+  const okDemo = await modals.swapJoker(demo, demoHost, 0);
+  assert.equal(okDemo, true);
+  assert.equal(demoPosts, 0);
+  assert.notEqual(demo.jokers[0], 'dawn_shield');
 });
 
 test('all src/ and worker/src/ TypeScript files include SPDX header and 1-line purpose comment', () => {

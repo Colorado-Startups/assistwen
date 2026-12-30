@@ -11,6 +11,8 @@ export interface QueueItem {
   readonly digestShort: string;
 }
 
+export type AuthMode = 'live' | 'unauthenticated' | 'offline' | 'demo';
+
 export interface ArenaHostState {
   spire: { clarity_xp: number; rank_key: string; streak_days: number; accuracy_shield: number; culls_count: number };
   ownerDomain: string;
@@ -32,6 +34,8 @@ export interface ArenaHostState {
   tab: ArenaTab;
   senderFilter: string | null;
   demoMode: boolean;
+  authMode: AuthMode;
+  csrfToken: string | null;
   apiError: string | null;
   recall: { left: number; label: string; undo: () => void } | null;
   timer: ReturnType<typeof setInterval> | null;
@@ -42,6 +46,7 @@ export interface ArenaHostApi {
   setTab: (tab: ArenaTab) => void;
   render: () => void;
   remount: () => void;
+  reload?: () => Promise<void>;
 }
 
 export interface BurstOptions {
@@ -168,12 +173,26 @@ export async function queueAction(
   host.render();
 }
 
-export function swapJoker(S: ArenaHostState, host: ArenaHostApi, index: number): void {
-  const id = S.jokers[index] ?? 'dawn_shield';
-  const avail = JOKER_IDS.filter((j) => j === id || !S.jokers.includes(j));
-  S.jokers[index] = avail[(avail.indexOf(id) + 1) % avail.length] ?? id;
-  void host.post('/api/jokers', { jokers: S.jokers });
+export async function swapJoker(S: ArenaHostState, host: ArenaHostApi, index: number): Promise<boolean> {
+  const prev = S.jokers.slice();
+  const id = prev[index] ?? 'dawn_shield';
+  const avail = JOKER_IDS.filter((j) => j === id || !prev.includes(j));
+  const next = prev.slice();
+  next[index] = avail[(avail.indexOf(id) + 1) % avail.length] ?? id;
+  if (S.demoMode) {
+    S.jokers = next;
+    host.render();
+    return true;
+  }
+  const res = await host.post('/api/jokers', { jokers: next });
+  if (res === null) {
+    S.jokers = prev;
+    host.render();
+    return false;
+  }
+  S.jokers = next;
   host.render();
+  return true;
 }
 
 export function runAction(name: string, S: ArenaHostState, host: ArenaHostApi): void {
@@ -789,4 +808,154 @@ export function openRapidReply(opts: RapidReplyOptions): void {
 
   refreshGate();
   if (!dlg.open) dlg.showModal();
+}
+
+export async function enterDemoMode(S: ArenaHostState, host: ArenaHostApi): Promise<void> {
+  const { DEMO } = await import('./demo.js');
+  Object.assign(S, {
+    ...DEMO,
+    jokers: [...DEMO.persona.activeJokers],
+    queue: [],
+    demoMode: true,
+    authMode: 'demo' as AuthMode,
+    csrfToken: null,
+    apiError: null,
+  });
+  host.render();
+}
+
+export async function signOutOwnerSession(S: ArenaHostState, host: ArenaHostApi): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (S.csrfToken) headers['x-assistwen-csrf'] = S.csrfToken;
+  try {
+    await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin', headers });
+  } catch { /* clear local view even if offline */ }
+  S.hand = [];
+  S.events = [];
+  S.slots = [];
+  S.scrolls = [];
+  S.contacts = [];
+  S.queue = [];
+  S.demoMode = false;
+  S.authMode = 'unauthenticated';
+  S.csrfToken = null;
+  S.apiError = 'Signed out. Sign in with your owner token or choose Try Demo Mode.';
+  host.render();
+}
+
+export function openAuthDialog(S: ArenaHostState, host: ArenaHostApi, message?: string): void {
+  const dlg = document.getElementById('authDialog') as HTMLDialogElement | null;
+  const statusEl = document.getElementById('authStatusMsg');
+  const input = document.getElementById('ownerTokenInput') as HTMLInputElement | null;
+  const submitBtn = document.getElementById('authSubmitBtn') as HTMLButtonElement | null;
+  const demoBtn = document.getElementById('authDemoBtn') as HTMLButtonElement | null;
+  const closeBtn = document.getElementById('authCloseBtn') as HTMLButtonElement | null;
+  if (!dlg || !input || !submitBtn) return;
+
+  const setMsg = (m: string) => { if (statusEl) statusEl.textContent = m; };
+  setMsg(message || 'Enter your owner token to connect to the live Mirror Spire, or explore sample data in Demo Mode.');
+  input.value = '';
+  if (closeBtn) closeBtn.onclick = () => dlg.close();
+  if (demoBtn) {
+    demoBtn.onclick = () => {
+      dlg.close();
+      void enterDemoMode(S, host);
+    };
+  }
+  submitBtn.onclick = async () => {
+    const ownerToken = input.value.trim();
+    if (!ownerToken) {
+      setMsg('Owner token is required.');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const r = await fetch('/api/session', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ownerToken }),
+      });
+      if (!r.ok) {
+        setMsg(r.status === 401 ? 'Invalid owner token.' : `Sign-in failed (${r.status}).`);
+        return;
+      }
+      const data = (await r.json()) as { csrfToken?: string };
+      S.csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken : null;
+      input.value = '';
+      dlg.close();
+      if (host.reload) await host.reload();
+    } catch {
+      setMsg('Network error reaching /api/session.');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  };
+  if (!dlg.open) dlg.showModal();
+}
+
+export function applyBootError(
+  S: ArenaHostState,
+  host: ArenaHostApi,
+  status: number,
+  auth: boolean,
+): void {
+  S.demoMode = false;
+  S.authMode = auth ? 'unauthenticated' : 'offline';
+  S.apiError = auth
+    ? 'Sign in with owner token for live Mirror Spire, or try Demo Mode.'
+    : status
+      ? `Live Worker error (${status}). Retry or try Demo Mode.`
+      : 'Live Worker unreachable. Retry or try Demo Mode.';
+  host.render();
+  if (auth) openAuthDialog(S, host, S.apiError);
+}
+
+export function applyWriteError(
+  S: ArenaHostState,
+  host: ArenaHostApi,
+  path: string,
+  status: number,
+  auth: boolean,
+): void {
+  if (S.demoMode) return;
+  if (auth) {
+    S.authMode = 'unauthenticated';
+    S.csrfToken = null;
+    S.apiError = `Sign in required (${status}) on ${path}`;
+  } else {
+    S.apiError = status ? `Sync error (${status}) on ${path}` : `Offline write error on ${path}`;
+  }
+  host.render();
+}
+
+export function handleHudKeydown(
+  e: KeyboardEvent,
+  S: ArenaHostState,
+  host: ArenaHostApi,
+  cbs: { act: (k: string) => void; openPal: () => void; undo: () => void },
+): void {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    cbs.openPal();
+    return;
+  }
+  if (
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    document.querySelector('dialog[open]') ||
+    /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement | null)?.tagName || '')
+  ) {
+    return;
+  }
+  const k = e.key.toLowerCase();
+  const maxIdx = Math.max(0, visibleHandCards(S).length - 1);
+  if (k >= '1' && k <= '5') { S.sel = Math.min(maxIdx, Number(k) - 1); host.render(); }
+  else if (k === 'j' || k === 'k') { S.sel = Math.max(0, Math.min(maxIdx, S.sel + (k === 'j' ? 1 : -1))); host.render(); }
+  else if (k === 'z') cbs.undo();
+  else {
+    const map: Record<string, string> = { e: 'seal', r: 'reply', s: 'chrono', c: 'scroll', f: 'cull', u: 'unsub' };
+    if (map[k]) cbs.act(map[k]!);
+  }
 }
