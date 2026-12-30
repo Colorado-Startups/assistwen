@@ -28,6 +28,7 @@
       <button type="button" class="btn-ghost" id="toggleHudBtn" aria-pressed="false">Hide Game HUD</button>
       <button type="button" class="btn-ghost" id="toggleContrastBtn" aria-pressed="false">High contrast</button>
       <button type="button" class="btn-ghost" id="quietSpireBtn">Quiet Spire</button>
+      <button type="button" class="btn-ghost" id="sessionBtn">Sign in</button>
       <button type="button" class="btn-primary" id="paletteBtn">Command (Cmd+K)</button>
     </nav>
   </header>
@@ -147,6 +148,19 @@
     <div id="replyVoiceStatus" class="pill shield" role="status"></div>
     <div class="action-bar">
       <button type="button" class="btn-primary" id="replyStageBtn">Stage Wax-Seal Draft</button>
+    </div>
+  </dialog>
+
+  <dialog id="authDialog" class="dialog" aria-label="Owner Session Sign-In">
+    <div class="pane-head">
+      <h2>Owner Session Sign-In</h2>
+      <button type="button" class="btn-ghost" id="authCloseBtn">Close</button>
+    </div>
+    <p class="meta" id="authStatusMsg">Enter your owner token to connect to the live Mirror Spire, or explore sample data in Demo Mode.</p>
+    <input type="password" id="ownerTokenInput" autocomplete="off" placeholder="Owner token">
+    <div class="action-bar">
+      <button type="button" class="btn-primary" id="authSubmitBtn">Sign in</button>
+      <button type="button" class="btn-secondary" id="authDemoBtn">Try Demo Mode</button>
     </div>
   </dialog>
 

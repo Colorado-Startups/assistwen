@@ -558,6 +558,8 @@ test('mountArenaTab tracks current selected hand card dynamically in scrolls and
     tab: 'scrolls' as const,
     senderFilter: null,
     demoMode: true,
+    authMode: 'demo' as const,
+    csrfToken: null,
     apiError: null,
     recall: null,
     timer: null,

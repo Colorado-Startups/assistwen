@@ -45,6 +45,8 @@ import {
 } from './auth.ts';
 
 const MAX_DCR_CLIENTS = 32;
+const OWNER_SESSION_TTL_SEC = 8 * 3600;
+const MAX_OWNER_SESSIONS = 16;
 
 class DcrCapacityError extends Error {
   constructor() {
@@ -343,6 +345,79 @@ export class AssistwenSpire {
       return { valid: false };
     }
     return { valid: true, scope: parsed.scope?.trim() || 'assistwen:read' };
+  }
+
+  private randomHex(byteLength: number): string {
+    const rand = new Uint8Array(byteLength);
+    crypto.getRandomValues(rand);
+    return Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  issueOwnerSession(ttlSec = OWNER_SESSION_TTL_SEC): {
+    readonly token: string;
+    readonly csrfToken: string;
+    readonly expiresAtMs: number;
+  } {
+    const now = Date.now();
+    const token = `asts_${this.randomHex(24)}`;
+    const csrfToken = this.randomHex(16);
+    const expiresAtMs = now + ttlSec * 1000;
+    this.sql.transaction(() => {
+      const rows = this.sql.all<{ key: string; value: string }>(
+        "SELECT key, value FROM meta WHERE key LIKE 'owner_session:%'",
+      );
+      const active: Array<{ key: string; createdAtMs: number }> = [];
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.value) as { expiresAtMs?: number; createdAtMs?: number };
+          if (!parsed.expiresAtMs || now > parsed.expiresAtMs) {
+            this.sql.run('DELETE FROM meta WHERE key = ?', row.key);
+          } else {
+            active.push({ key: row.key, createdAtMs: parsed.createdAtMs ?? 0 });
+          }
+        } catch {
+          this.sql.run('DELETE FROM meta WHERE key = ?', row.key);
+        }
+      }
+      if (active.length >= MAX_OWNER_SESSIONS) {
+        active.sort((a, b) => a.createdAtMs - b.createdAtMs);
+        const dropCount = active.length - MAX_OWNER_SESSIONS + 1;
+        for (let i = 0; i < dropCount; i += 1) {
+          this.sql.run('DELETE FROM meta WHERE key = ?', active[i]!.key);
+        }
+      }
+      this.sql.run(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+        `owner_session:${token}`,
+        JSON.stringify({ csrfToken, expiresAtMs, createdAtMs: now }),
+      );
+    });
+    return { token, csrfToken, expiresAtMs };
+  }
+
+  verifyOwnerSession(token: string):
+    | { readonly valid: true; readonly csrfToken: string; readonly expiresAtMs: number }
+    | { readonly valid: false } {
+    if (!token.startsWith('asts_')) return { valid: false };
+    const key = `owner_session:${token}`;
+    const row = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0];
+    if (!row) return { valid: false };
+    try {
+      const parsed = JSON.parse(row.value) as { csrfToken?: string; expiresAtMs?: number };
+      if (!parsed.csrfToken || !parsed.expiresAtMs || Date.now() > parsed.expiresAtMs) {
+        this.sql.run('DELETE FROM meta WHERE key = ?', key);
+        return { valid: false };
+      }
+      return { valid: true, csrfToken: parsed.csrfToken, expiresAtMs: parsed.expiresAtMs };
+    } catch {
+      this.sql.run('DELETE FROM meta WHERE key = ?', key);
+      return { valid: false };
+    }
+  }
+
+  revokeOwnerSession(token: string): void {
+    if (!token.startsWith('asts_')) return;
+    this.sql.run('DELETE FROM meta WHERE key = ?', `owner_session:${token}`);
   }
 
   private readMetaJson<T>(key: string): T | null {
@@ -1704,6 +1779,19 @@ export class AssistwenSpire {
       if (typeof token !== 'string') return json({ valid: false });
       const result = this.verifyAccessToken(token);
       return json(result.valid ? { valid: true, scope: result.scope } : { valid: false });
+    }
+    if (u.pathname === '/internal/session/issue' && request.method === 'POST') {
+      return json(this.issueOwnerSession());
+    }
+    if (u.pathname === '/internal/session/verify' && request.method === 'POST') {
+      const { token } = (await request.json()) as { token?: string };
+      if (typeof token !== 'string') return json({ valid: false });
+      return json(this.verifyOwnerSession(token));
+    }
+    if (u.pathname === '/internal/session/revoke' && request.method === 'POST') {
+      const { token } = (await request.json()) as { token?: string };
+      if (typeof token === 'string') this.revokeOwnerSession(token);
+      return json({ ok: true });
     }
     if (u.pathname === '/internal/cron-sync' && request.method === 'POST') return json(await this.runEdgeSync());
 

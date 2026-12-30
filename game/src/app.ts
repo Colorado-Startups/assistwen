@@ -2,12 +2,6 @@ import { computeLoadPct, formatSlotLabel, findExternalRecipients, deriveOpenSlot
 import type { CalEvent, DemoContact, DemoFocusCharter, DemoNoiseSender, HandItem, ScrollItem, SlotItem } from './demo.js';
 import type { ArenaHostState, ArenaTab, QueueItem } from './hud-modals.js';
 
-const JOKERS: Record<string, string> = {
-  dawn_shield: 'Dawn Shield 1.0x', vip_beacon: 'VIP Beacon +10', chrono_glass: 'Chrono Glass 2.0x',
-  scroll_binder: 'Scroll Binder 1.5x', sweep_lantern: 'Sweep Lantern +15', radiant_spire: 'Radiant Spire 3.0x', voice_mirror: 'Voice Mirror +12',
-};
-const ACT_KEYS: Record<string, string> = { e: 'seal', r: 'reply', s: 'chrono', c: 'scroll', f: 'cull', u: 'unsub' };
-
 const S: ArenaHostState = {
   spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
   ownerDomain: 'example.com',
@@ -16,35 +10,33 @@ const S: ArenaHostState = {
   deckPurityPct: 100, noiseSenders: [], focusCharters: [],
   jokers: ['dawn_shield', 'vip_beacon', 'chrono_glass'],
   queue: [], sel: 0, clears: 0, chain: 0, combo: null, tab: 'hand',
-  senderFilter: null, demoMode: false, apiError: null, recall: null, timer: null,
+  senderFilter: null, demoMode: false, authMode: 'unauthenticated', csrfToken: null, apiError: null, recall: null, timer: null,
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 const txt = (id: string, v: string) => { const n = $(id); if (n) n.textContent = v; };
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, t?: string) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (t !== undefined) n.textContent = t;
-  return n;
-};
-const btn = (cls: string, t: string, fn: () => void) => { const b = el('button', cls, t); b.type = 'button'; b.onclick = fn; return b; };
-async function api<T = Record<string, unknown>>(p: string, o?: RequestInit): Promise<T | null> {
-  const w = o?.method === 'POST';
-  try {
-    const r = await fetch(p, o);
-    if (!r.ok) { if (w && !S.demoMode) { S.apiError = `Sync error (${r.status}) on ${p}`; render(); } return null; }
-    if (w && S.apiError) { S.apiError = null; render(); }
-    return (await r.json()) as T;
-  } catch { if (w && !S.demoMode) { S.apiError = `Offline write error on ${p}`; render(); } return null; }
-}
-const post = (p: string, b: unknown) => api(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+const el = <K extends keyof HTMLElementTagNameMap>(t: K, c: string, s?: string) => { const n = document.createElement(t); if (c) n.className = c; if (s !== undefined) n.textContent = s; return n; };
+const btn = (c: string, t: string, f: () => void) => { const b = el('button', c, t); b.type = 'button'; b.onclick = f; return b; };
 const mod = () => import('./hud-modals.js');
+type RR<T> = { ok: true; data: T } | { ok: false; status: number; auth: boolean };
+async function req<T = Record<string, unknown>>(p: string, o?: RequestInit): Promise<RR<T>> {
+  const w = o?.method === 'POST' || o?.method === 'DELETE', h = new Headers(o?.headers);
+  if (w && S.csrfToken) h.set('x-assistwen-csrf', S.csrfToken);
+  try {
+    const r = await fetch(p, { credentials: 'same-origin', ...o, headers: h });
+    if (!r.ok) { const a = r.status === 401 || r.status === 403; if (w) void mod().then((m) => m.applyWriteError(S, host, p, r.status, a)); return { ok: false, status: r.status, auth: a }; }
+    if (w && S.apiError) { S.apiError = null; render(); }
+    return { ok: true, data: (await r.json()) as T };
+  } catch { if (w) void mod().then((m) => m.applyWriteError(S, host, p, 0, false)); return { ok: false, status: 0, auth: false }; }
+}
+const api = async <T = Record<string, unknown>>(p: string, o?: RequestInit): Promise<T | null> => { const r = await req<T>(p, o); return r.ok ? r.data : null; };
+const post = (p: string, b: unknown) => api(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
 const vis = () => (S.senderFilter ? S.hand.filter((c) => c.from_addr.trim().toLowerCase() === S.senderFilter) : S.hand);
 const busy = () => S.events.map((e) => ({ startAt: e.start_at, endAt: e.end_at, busyStatus: e.busy_status }));
 let ck = '';
 const kOf = (c?: HandItem) => (c ? `${c.message_id}|${c.from_addr}` : '');
 const rm = () => { if (S.tab !== 'hand') void mod().then((m) => m.mountArenaTab(S.tab, $('arenaMount'), S, host)); };
-const host = { post, setTab, render, remount: rm };
+const host = { post, setTab, render, remount: rm, reload: bootstrap };
 
 function setTab(t: ArenaTab): void {
   S.tab = t;
@@ -71,16 +63,11 @@ function render(): void {
     ['detailBody', cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : ''],
   ] as const) txt(id, x);
 
-  const cb = $('comboBanner');
-  if (cb) { cb.classList.toggle('hidden', !S.combo); if (S.combo) cb.textContent = `${S.combo.label}: ${S.combo.chips} x ${S.combo.mult.toFixed(1)} = +${S.combo.xp} XP`; }
-  $('hudToast')?.classList.toggle('hidden', !S.apiError);
-  if (S.apiError) txt('hudToast', S.apiError);
-  const fb = $('filterBar');
-  if (fb) {
-    fb.classList.toggle('hidden', !S.senderFilter);
-    if (S.senderFilter) fb.replaceChildren(el('span', 'pill shield', `Filtered: ${S.senderFilter}`), btn('btn-ghost', 'Clear', () => { S.senderFilter = null; S.sel = 0; render(); }));
-  }
-  $('jokerStrip')?.replaceChildren(...S.jokers.slice(0, 3).map((id, i) => btn('joker-slot', JOKERS[id] ?? id, () => void mod().then((m) => m.swapJoker(S, host, i)))), el('span', 'pill shield', `Chain ${S.chain} | ${(1 + Math.min(4, S.chain) * 0.5).toFixed(1)}x`));
+  const u = $('sessionBtn'); if (u) u.textContent = S.authMode === 'live' ? 'Sign out' : S.authMode === 'demo' ? 'Demo' : 'Sign in';
+  const cb = $('comboBanner'); if (cb) { cb.classList.toggle('hidden', !S.combo); if (S.combo) cb.textContent = `${S.combo.label}: ${S.combo.chips} x ${S.combo.mult.toFixed(1)} = +${S.combo.xp} XP`; }
+  $('hudToast')?.classList.toggle('hidden', !S.apiError); if (S.apiError) txt('hudToast', S.apiError);
+  const fb = $('filterBar'); if (fb) { fb.classList.toggle('hidden', !S.senderFilter); if (S.senderFilter) fb.replaceChildren(el('span', 'pill shield', `Filtered: ${S.senderFilter}`), btn('btn-ghost', 'Clear', () => { S.senderFilter = null; S.sel = 0; render(); })); }
+  $('jokerStrip')?.replaceChildren(...S.jokers.slice(0, 3).map((id, i) => btn('joker-slot', id.replace(/_/g, ' '), () => void mod().then((m) => m.swapJoker(S, host, i)))), el('span', 'pill shield', `Chain ${S.chain} | ${(1 + Math.min(4, S.chain) * 0.5).toFixed(1)}x`));
   const cards = v.map((c, i) => {
     const b = btn('hand-card', '', () => { S.sel = i; render(); });
     b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(i === S.sel));
@@ -103,34 +90,29 @@ function render(): void {
 }
 
 const act = (name: string) => void mod().then((m) => m.runAction(name, S, host));
-const openQuiet = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
-const openPal = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: openQuiet }, q));
+const oq = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
+const op = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: oq }, q));
 
-for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']] as const) {
-  $(id)!.onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id)!.setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion') render(); };
-}
-$('quietSpireBtn')!.onclick = openQuiet;
+for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']] as const) $(id)!.onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id)!.setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion') render(); };
+$('quietSpireBtn')!.onclick = oq;
+$('sessionBtn')!.onclick = () => void mod().then((m) => (S.authMode === 'live' ? m.signOutOwnerSession(S, host) : m.openAuthDialog(S, host)));
 $('closeQuietBtn')!.onclick = () => $<HTMLDialogElement>('quietDialog')?.close();
-$('paletteBtn')!.onclick = () => openPal();
-$<HTMLInputElement>('paletteInput')!.oninput = (e) => openPal((e.target as HTMLInputElement).value);
-$('recallUndoBtn')!.onclick = () => { if (!S.recall) return; if (S.timer) clearInterval(S.timer); const fn = S.recall.undo; S.recall = null; fn(); render(); };
+$('paletteBtn')!.onclick = () => op();
+$<HTMLInputElement>('paletteInput')!.oninput = (e) => op((e.target as HTMLInputElement).value);
+$('recallUndoBtn')!.onclick = () => { if (!S.recall) return; if (S.timer) clearInterval(S.timer); const f = S.recall.undo; S.recall = null; f(); render(); };
 document.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset['act']!); });
 document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset['tab'] as ArenaTab); });
 
-document.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPal(); return; }
-  if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement | null)?.tagName || '')) return;
-  const k = e.key.toLowerCase(), maxIdx = Math.max(0, vis().length - 1);
-  if (k >= '1' && k <= '5') { S.sel = Math.min(maxIdx, Number(k) - 1); render(); }
-  else if (k === 'j' || k === 'k') { S.sel = Math.max(0, Math.min(maxIdx, S.sel + (k === 'j' ? 1 : -1))); render(); }
-  else if (k === 'z') $('recallUndoBtn')?.click();
-  else if (ACT_KEYS[k]) act(ACT_KEYS[k]);
-});
+document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); op(); return; } void mod().then((m) => m.handleHudKeydown(e, S, host, { act, openPal: op, undo: () => $('recallUndoBtn')?.click() })); });
 
 async function bootstrap(): Promise<void> {
-  const spire = await api<typeof S.spire>('/api/spire');
-  if (!spire) { const { DEMO } = await import('./demo.js'); Object.assign(S, { ...DEMO, jokers: [...DEMO.persona.activeJokers], queue: [], demoMode: true }); render(); return; }
-  if (typeof spire.clarity_xp === 'number') S.spire = spire;
+  if (new URLSearchParams(location.search).get('demo') === '1') { await (await mod()).enterDemoMode(S, host); return; }
+  const sess = await req<{ csrfToken?: string }>('/api/session');
+  if (sess.ok && typeof sess.data.csrfToken === 'string') S.csrfToken = sess.data.csrfToken;
+  const sr = await req<typeof S.spire>('/api/spire');
+  if (!sr.ok) { void mod().then((m) => m.applyBootError(S, host, sr.status, sr.auth)); return; }
+  S.authMode = 'live'; S.demoMode = false; S.apiError = null;
+  if (typeof sr.data.clarity_xp === 'number') S.spire = sr.data;
   const [h, cal, co, pe, pu, sc, ap] = await Promise.all('hand,calendar,contacts,persona,deck-purity,scrolls,approvals'.split(',').map((p) => api<Record<string, unknown>>(`/api/${p}`)));
   if (h?.['hand']) S.hand = h['hand'] as HandItem[];
   if (cal?.['events']) S.events = cal['events'] as CalEvent[];

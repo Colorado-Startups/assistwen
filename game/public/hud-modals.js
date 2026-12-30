@@ -95,12 +95,26 @@ export async function queueAction(S, host, kind, title, payloadText, cLabel = 'W
     void host.post('/api/triage', { kind, title, payloadText });
     host.render();
 }
-export function swapJoker(S, host, index) {
-    const id = S.jokers[index] ?? 'dawn_shield';
-    const avail = JOKER_IDS.filter((j) => j === id || !S.jokers.includes(j));
-    S.jokers[index] = avail[(avail.indexOf(id) + 1) % avail.length] ?? id;
-    void host.post('/api/jokers', { jokers: S.jokers });
+export async function swapJoker(S, host, index) {
+    const prev = S.jokers.slice();
+    const id = prev[index] ?? 'dawn_shield';
+    const avail = JOKER_IDS.filter((j) => j === id || !prev.includes(j));
+    const next = prev.slice();
+    next[index] = avail[(avail.indexOf(id) + 1) % avail.length] ?? id;
+    if (S.demoMode) {
+        S.jokers = next;
+        host.render();
+        return true;
+    }
+    const res = await host.post('/api/jokers', { jokers: next });
+    if (res === null) {
+        S.jokers = prev;
+        host.render();
+        return false;
+    }
+    S.jokers = next;
     host.render();
+    return true;
 }
 export function runAction(name, S, host) {
     const visible = visibleHandCards(S);
@@ -567,4 +581,175 @@ export function openRapidReply(opts) {
     refreshGate();
     if (!dlg.open)
         dlg.showModal();
+}
+export async function enterDemoMode(S, host) {
+    const { DEMO } = await import('./demo.js');
+    Object.assign(S, {
+        ...DEMO,
+        jokers: [...DEMO.persona.activeJokers],
+        queue: [],
+        demoMode: true,
+        authMode: 'demo',
+        csrfToken: null,
+        apiError: null,
+    });
+    host.render();
+}
+export async function signOutOwnerSession(S, host) {
+    const headers = {};
+    if (S.csrfToken)
+        headers['x-assistwen-csrf'] = S.csrfToken;
+    try {
+        const r = await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin', headers });
+        if (!r.ok) {
+            S.apiError = `Sign-out failed (${r.status}). Session may still be active.`;
+            host.render();
+            return;
+        }
+    }
+    catch {
+        S.apiError = 'Network error signing out. Session may still be active.';
+        host.render();
+        return;
+    }
+    S.spire = { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 0, accuracy_shield: 0, culls_count: 0 };
+    S.ownerDomain = 'example.com';
+    S.persona = { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] };
+    S.hand = [];
+    S.events = [];
+    S.slots = [];
+    S.scrolls = [];
+    S.contacts = [];
+    S.queue = [];
+    S.noiseSenders = [];
+    S.focusCharters = [];
+    S.jokers = ['dawn_shield'];
+    S.deckPurityPct = 100;
+    S.senderFilter = null;
+    S.sel = 0;
+    S.clears = 0;
+    S.chain = 0;
+    S.combo = null;
+    S.demoMode = false;
+    S.authMode = 'unauthenticated';
+    S.csrfToken = null;
+    S.apiError = 'Signed out. Sign in with your owner token or choose Try Demo Mode.';
+    host.render();
+}
+export function openAuthDialog(S, host, message) {
+    const dlg = document.getElementById('authDialog');
+    const statusEl = document.getElementById('authStatusMsg');
+    const input = document.getElementById('ownerTokenInput');
+    const submitBtn = document.getElementById('authSubmitBtn');
+    const demoBtn = document.getElementById('authDemoBtn');
+    const closeBtn = document.getElementById('authCloseBtn');
+    if (!dlg || !input || !submitBtn)
+        return;
+    const setMsg = (m) => { if (statusEl)
+        statusEl.textContent = m; };
+    setMsg(message || 'Enter your owner token to connect to the live Mirror Spire, or explore sample data in Demo Mode.');
+    input.value = '';
+    if (closeBtn)
+        closeBtn.onclick = () => dlg.close();
+    if (demoBtn) {
+        demoBtn.onclick = () => {
+            dlg.close();
+            void enterDemoMode(S, host);
+        };
+    }
+    submitBtn.onclick = async () => {
+        const ownerToken = input.value.trim();
+        if (!ownerToken) {
+            setMsg('Owner token is required.');
+            return;
+        }
+        submitBtn.disabled = true;
+        try {
+            const r = await fetch('/api/session', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ ownerToken }),
+            });
+            if (!r.ok) {
+                setMsg(r.status === 401 ? 'Invalid owner token.' : `Sign-in failed (${r.status}).`);
+                return;
+            }
+            const data = (await r.json());
+            S.csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken : null;
+            input.value = '';
+            dlg.close();
+            const u = new URL(location.href);
+            if (u.searchParams.has('demo')) {
+                u.searchParams.delete('demo');
+                history.replaceState(null, '', u.pathname + u.search + u.hash);
+            }
+            if (host.reload)
+                await host.reload();
+        }
+        catch {
+            setMsg('Network error reaching /api/session.');
+        }
+        finally {
+            submitBtn.disabled = false;
+        }
+    };
+    if (!dlg.open)
+        dlg.showModal();
+}
+export function applyBootError(S, host, status, auth) {
+    S.demoMode = false;
+    S.authMode = auth ? 'unauthenticated' : 'offline';
+    S.apiError = auth
+        ? 'Sign in with owner token for live Mirror Spire, or try Demo Mode.'
+        : status
+            ? `Live Worker error (${status}). Retry or try Demo Mode.`
+            : 'Live Worker unreachable. Retry or try Demo Mode.';
+    host.render();
+    if (auth)
+        openAuthDialog(S, host, S.apiError);
+}
+export function applyWriteError(S, host, path, status, auth) {
+    if (S.demoMode)
+        return;
+    if (auth) {
+        S.authMode = 'unauthenticated';
+        S.csrfToken = null;
+        S.apiError = `Sign in required (${status}) on ${path}`;
+    }
+    else {
+        S.apiError = status ? `Sync error (${status}) on ${path}` : `Offline write error on ${path}`;
+    }
+    host.render();
+}
+export function handleHudKeydown(e, S, host, cbs) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        cbs.openPal();
+        return;
+    }
+    if (e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        document.querySelector('dialog[open]') ||
+        /INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) {
+        return;
+    }
+    const k = e.key.toLowerCase();
+    const maxIdx = Math.max(0, visibleHandCards(S).length - 1);
+    if (k >= '1' && k <= '5') {
+        S.sel = Math.min(maxIdx, Number(k) - 1);
+        host.render();
+    }
+    else if (k === 'j' || k === 'k') {
+        S.sel = Math.max(0, Math.min(maxIdx, S.sel + (k === 'j' ? 1 : -1)));
+        host.render();
+    }
+    else if (k === 'z')
+        cbs.undo();
+    else {
+        const map = { e: 'seal', r: 'reply', s: 'chrono', c: 'scroll', f: 'cull', u: 'unsub' };
+        if (map[k])
+            cbs.act(map[k]);
+    }
 }

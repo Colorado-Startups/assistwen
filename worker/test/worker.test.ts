@@ -3528,3 +3528,145 @@ test('in-flight Google and Microsoft syncs do not overwrite newer accepted /link
   assert.equal(afterRacedMs['maxMessages'], 7);
   assert.equal(afterRacedMs['deltaLink'], undefined);
 });
+
+test('/api/session issues HttpOnly Strict cookie with CSRF protection, persists owner writes across reload, stays isolated from /mcp, and revokes cleanly (Order 2)', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+
+  // Unauthenticated session check reports authenticated: false.
+  const initSess = await worker.fetch(new Request('https://spire.example.com/api/session'), env);
+  assert.equal(initSess.status, 200);
+  assert.equal(initSess.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await initSess.json(), { authenticated: false });
+
+  // Wrong owner token rejected (401) and cross-origin POST rejected (403).
+  const badToken = await worker.fetch(
+    new Request('https://spire.example.com/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://spire.example.com' },
+      body: JSON.stringify({ ownerToken: 'wrong-token' }),
+    }),
+    env,
+  );
+  assert.equal(badToken.status, 401);
+
+  const crossOrigin = await worker.fetch(
+    new Request('https://spire.example.com/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example.org' },
+      body: JSON.stringify({ ownerToken: env.MCP_BEARER_TOKEN }),
+    }),
+    env,
+  );
+  assert.equal(crossOrigin.status, 403);
+
+  // Valid owner token exchange issues HttpOnly; Secure; SameSite=Strict cookie + CSRF token.
+  const loginRes = await worker.fetch(
+    new Request('https://spire.example.com/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://spire.example.com' },
+      body: JSON.stringify({ ownerToken: env.MCP_BEARER_TOKEN }),
+    }),
+    env,
+  );
+  assert.equal(loginRes.status, 200);
+  const setCookie = loginRes.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /^assistwen_session=asts_[0-9a-f]{48};/);
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /Secure/);
+  assert.match(setCookie, /SameSite=Strict/);
+  assert.match(setCookie, /Max-Age=28800/);
+  const cookieHeader = setCookie.split(';')[0]!;
+  const loginJson = (await loginRes.json()) as { authenticated: boolean; csrfToken: string };
+  assert.equal(loginJson.authenticated, true);
+  assert.ok(loginJson.csrfToken.length >= 32);
+
+  // Reload check: GET /api/session and GET /api/spire work via cookie alone.
+  const reloadSess = await worker.fetch(
+    new Request('https://spire.example.com/api/session', { headers: { cookie: cookieHeader } }),
+    env,
+  );
+  assert.equal(((await reloadSess.json()) as { authenticated: boolean }).authenticated, true);
+  const readSpire = await worker.fetch(
+    new Request('https://spire.example.com/api/spire', { headers: { cookie: cookieHeader } }),
+    env,
+  );
+  assert.equal(readSpire.status, 200);
+
+  // Mutating write without CSRF header fails closed (403).
+  const noCsrf = await worker.fetch(
+    new Request('https://spire.example.com/api/jokers', {
+      method: 'POST',
+      headers: { cookie: cookieHeader, 'content-type': 'application/json', origin: 'https://spire.example.com' },
+      body: JSON.stringify({ jokers: ['vip_beacon'] }),
+    }),
+    env,
+  );
+  assert.equal(noCsrf.status, 403);
+
+  // Mutating write with matching CSRF header and same origin succeeds and persists across reload.
+  const saveJokers = await worker.fetch(
+    new Request('https://spire.example.com/api/jokers', {
+      method: 'POST',
+      headers: {
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+        origin: 'https://spire.example.com',
+        'x-assistwen-csrf': loginJson.csrfToken,
+      },
+      body: JSON.stringify({ jokers: ['vip_beacon', 'voice_mirror'] }),
+    }),
+    env,
+  );
+  assert.equal(saveJokers.status, 200);
+  const personaAfter = await worker.fetch(
+    new Request('https://spire.example.com/api/persona', { headers: { cookie: cookieHeader } }),
+    env,
+  );
+  assert.deepEqual(
+    ((await personaAfter.json()) as { persona: { activeJokers: string[] } }).persona.activeJokers,
+    ['vip_beacon', 'voice_mirror'],
+  );
+
+  // HUD session cookie is never accepted on /mcp.
+  const mcpWithCookie = await worker.fetch(
+    new Request('https://spire.example.com/mcp', {
+      method: 'POST',
+      headers: { cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    }),
+    env,
+  );
+  assert.equal(mcpWithCookie.status, 401);
+
+  // DELETE /api/session requires CSRF header, revokes server session, and expires cookie.
+  const badLogout = await worker.fetch(
+    new Request('https://spire.example.com/api/session', {
+      method: 'DELETE',
+      headers: { cookie: cookieHeader, origin: 'https://spire.example.com' },
+    }),
+    env,
+  );
+  assert.equal(badLogout.status, 403);
+
+  const goodLogout = await worker.fetch(
+    new Request('https://spire.example.com/api/session', {
+      method: 'DELETE',
+      headers: {
+        cookie: cookieHeader,
+        origin: 'https://spire.example.com',
+        'x-assistwen-csrf': loginJson.csrfToken,
+      },
+    }),
+    env,
+  );
+  assert.equal(goodLogout.status, 200);
+  assert.match(goodLogout.headers.get('set-cookie') ?? '', /Max-Age=0/);
+
+  const afterRevoke = await worker.fetch(
+    new Request('https://spire.example.com/api/spire', { headers: { cookie: cookieHeader } }),
+    env,
+  );
+  assert.equal(afterRevoke.status, 401);
+});
