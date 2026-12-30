@@ -23,7 +23,7 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "build": "npm run build:hud && npm run build:bin",
@@ -37,7 +37,7 @@
     "lint:dashes": "node tools/check-dashes.ts"
   },
   "dependencies": {
-    "@colorado-startups/character-kit": "^1.1.7",
+    "@colorado-startups/character-kit": "^1.9.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "imapflow": "2.12.2",
     "mailparser": "3.15.0",

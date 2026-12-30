@@ -30,9 +30,7 @@ function buildSpecs(): readonly ClientSpec[] {
       continue;
     }
     if (entry.aliases.includes('agy')) {
-      const secondary = entry.aliases.find((a) => a !== 'agy');
       specs.unshift({ id: entry.id, entry });
-      if (secondary) specs.push({ id: secondary, entry });
       continue;
     }
     if (entry.id.endsWith('-copilot')) {
@@ -57,14 +55,13 @@ const SPEC_BY_ID = new Map<string, ClientSpec>(CLIENT_SPECS.map((s) => [s.id, s]
 export const ALLOWED_CLIENTS: readonly AllowedClient[] = Object.freeze(CLIENT_SPECS.map((s) => s.id));
 
 const AGY_ENTRY = AI_CLIENTS.find((c) => c.aliases.includes('agy'))!;
-const SECONDARY_AGY_ID = AGY_ENTRY.aliases.find((a) => a !== 'agy') ?? 'gem';
 
 function buildAliases(): Readonly<Record<string, AllowedClient>> {
   const out: Record<string, AllowedClient> = {};
   const openAiEntry = AI_CLIENTS.find((c) => c.id === 'openai');
   const primaryOpenAiAlias = openAiEntry?.aliases.find((a) => a !== 'codex') ?? openAiEntry?.aliases[0];
   if (primaryOpenAiAlias) out['openai'] = primaryOpenAiAlias;
-  const xAiEntry = AI_CLIENTS.find((c) => c.docUrl.includes('x.ai'));
+  const xAiEntry = AI_CLIENTS.find((c) => c.id === 'grok');
   if (xAiEntry) out['xai'] = xAiEntry.id;
   return out;
 }
@@ -191,9 +188,6 @@ export function resolveClientPath(client: string, options: ClientOptions = {}): 
   if (id === 'copilot') {
     return path.resolve(options.cwd || process.cwd(), '.vscode', 'mcp.json');
   }
-  if (id === SECONDARY_AGY_ID) {
-    return path.join(home, '.gemini', 'settings.json');
-  }
   const spec = SPEC_BY_ID.get(id)!;
   if (spec.entry.configPath.endsWith('/mcp_config.json') && spec.entry.id !== AGY_ENTRY.id) {
     return path.join(home, '.config', spec.id, 'mcp.json');
@@ -283,7 +277,7 @@ function entryForJsonClient(
   mcpUrl: string,
 ): { readonly rootKey: string; readonly value: Record<string, unknown> } {
   if (client === AGY_ENTRY.id) return { rootKey: 'mcpServers', value: { serverUrl: mcpUrl } };
-  if (client === SECONDARY_AGY_ID) return { rootKey: 'mcpServers', value: { httpUrl: mcpUrl } };
+  if (client === 'gemini') return { rootKey: 'mcpServers', value: { httpUrl: mcpUrl } };
   if (client === 'claude') return { rootKey: 'mcpServers', value: { type: 'http', url: mcpUrl } };
   if (client === 'copilot') return { rootKey: 'servers', value: { type: 'http', url: mcpUrl } };
   if (client === 'anythingllm') return { rootKey: 'mcpServers', value: { type: 'streamable', url: mcpUrl } };

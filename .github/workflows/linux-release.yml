@@ -44,7 +44,7 @@ jobs:
 
   linux-build:
     needs: test
-    uses: Colorado-Startups/character-kit/.github/workflows/linux-build.yml@49aae7774d55c1ba5b7961ec0d285d7503bcbec1 # v1.1.1
+    uses: Colorado-Startups/character-kit/.github/workflows/linux-build.yml@a87230faa604184bcb4c0a699b21f5fb86c2e5d5 # v1.9.0
     permissions:
       contents: write
     with:
