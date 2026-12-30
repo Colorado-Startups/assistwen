@@ -2,7 +2,7 @@
 
 Open-source AI-powered **Hero Agent** (gamified Executive Assistant) for Inbox Zero, Chrono Calendar scheduling, contacts, and Sealed Scroll Drive triage across **Google Workspace**, **Microsoft 365**, and **Apple iCloud**, paired with `$0` Cloudflare Edge `/mcp` and 13+ AI Desktop Apps. Apache-2.0.
 
-> Assistwen is an open-source Hero Agent from Colorado Startups. It runs in your own AI tool and can make mistakes, so always verify email, calendar, contact, and Drive approvals before sending ([`Colorado-Startups/brand@v5.10.0`](https://github.com/Colorado-Startups/brand/releases/tag/v5.10.0), Decision 147).
+> Assistwen is an open-source Hero Agent from Colorado Startups. It runs in your own AI tool and can make mistakes, so always verify email, calendar, contact, and Drive approvals before sending ([`Colorado-Startups/brand@v6.1.0`](https://github.com/Colorado-Startups/brand/releases/tag/v6.1.0), Decisions 147 and 151 to 154; [`61797e5`](https://github.com/Colorado-Startups/brand/commit/61797e565d68f7ef5d9a32f456411a9963139d07), Decisions 155 and 156; docs head [`f52e518`](https://github.com/Colorado-Startups/brand/commit/f52e51812b95cf82a4bac42d84e92ac3d1a900e5)).
 
 ```mermaid
 flowchart LR
