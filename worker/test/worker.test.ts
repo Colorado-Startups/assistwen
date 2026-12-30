@@ -3079,3 +3079,66 @@ test('GET /api/calendar respects trailing buffer from an event ending just befor
   assert.equal(calJson.slots.length, 3);
   assert.equal(calJson.slots[0]!.startAt, '2026-12-30T16:30:00.000Z');
 });
+
+test('GET /api/calendar returns empty slots when 48h window is fully blocked beyond 24 historical display rows (#83)', async (t) => {
+  const fixedNowMs = Date.parse('2026-12-30T16:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs });
+  t.after(() => t.mock.timers.reset());
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(fixedNowMs / 1000));
+
+  const historicalEvents = Array.from({ length: 25 }, (_, i) => {
+    const day = String(i + 1).padStart(2, '0');
+    return {
+      eventUid: `ev-full-hist-${day}`,
+      provider: 'google',
+      title: `Historical ${day}`,
+      startAt: `2026-01-${day}T15:00:00Z`,
+      endAt: `2026-01-${day}T15:30:00Z`,
+    };
+  });
+  const syncBody = JSON.stringify({
+    accountId: 'gcal',
+    address: 'owner@example.com',
+    provider: 'google',
+    events: [
+      ...historicalEvents,
+      {
+        eventUid: 'ev-ooo-48h',
+        provider: 'google',
+        title: 'Out of Office',
+        startAt: '2026-12-30T14:00:00Z',
+        endAt: '2027-01-02T00:00:00Z',
+      },
+    ],
+  });
+  const syncRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: {
+        'x-assistwen-ts': ts,
+        'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, syncBody),
+      },
+      body: syncBody,
+    }),
+    env,
+  );
+  assert.equal(syncRes.status, 200);
+
+  const calRes = await worker.fetch(
+    new Request('https://spire.example.com/api/calendar', {
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(calRes.status, 200);
+  const calJson = (await calRes.json()) as {
+    events: Array<{ event_uid: string }>;
+    slots: Array<{ startAt: string; endAt: string }>;
+  };
+  assert.equal(calJson.events.length, 24);
+  assert.deepEqual(calJson.slots, []);
+});

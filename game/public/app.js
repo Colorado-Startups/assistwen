@@ -183,7 +183,7 @@ async function bootstrap() {
         S.hand = h['hand'];
     if (cal?.['events'])
         S.events = cal['events'];
-    S.slots = cal?.['slots']?.length ? cal['slots'] : deriveOpenSlots(busy());
+    S.slots = Array.isArray(cal?.['slots']) ? cal['slots'] : deriveOpenSlots(busy());
     if (co?.['contacts'])
         S.contacts = co['contacts'].map((c) => ({ ...c, replyCount: c.replyCount ?? c.threadCount ?? 0, lastReplyAt: c.lastReplyAt ?? c.lastContactAt ?? '' }));
     const p = pe?.['persona'];
