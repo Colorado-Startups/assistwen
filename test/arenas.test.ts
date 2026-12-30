@@ -557,23 +557,25 @@ test('mountArenaTab tracks current selected hand card dynamically in scrolls and
     combo: null,
     tab: 'scrolls' as const,
     senderFilter: null,
-    demoMode: true,
-    authMode: 'demo' as const,
-    csrfToken: null,
+    demoMode: false,
+    authMode: 'live' as const,
+    csrfToken: 'csrf-test',
     apiError: null,
     recall: null,
     timer: null,
   };
   const posted: Array<{ path: string; body: { kind?: string; payloadText?: string } }> = [];
   let waitPost: (() => void) | null = null;
+  let postSeq = 0;
   const nextPost = () => new Promise<void>((resolve) => { waitPost = resolve; });
   const hostStub = {
     post: async (p: string, body: unknown) => {
+      postSeq += 1;
       posted.push({ path: p, body: body as { kind?: string; payloadText?: string } });
       const done = waitPost;
       waitPost = null;
       done?.();
-      return null;
+      return { ok: true, id: `hud_srv_${postSeq}`, digestSha256: `${'a'.repeat(8)}${'b'.repeat(56)}` };
     },
     setTab: () => {},
     render: () => {},
@@ -591,8 +593,12 @@ test('mountArenaTab tracks current selected hand card dynamically in scrolls and
     assert.ok(stageBeforeRemount);
     const p1 = nextPost();
     stageBeforeRemount.click();
+    assert.equal(posted.length, 0, 'triage POST must wait until 10s recall expires (#84)');
+    for (let i = 0; i < 20 && !state.recall; i += 1) await new Promise((r) => setTimeout(r, 5));
+    await modals.flushPendingRecall(state, hostStub);
     await p1;
     assert.match(posted[0]?.body.payloadText ?? '', /alex@partner\.example\.org/);
+    assert.equal((state.queue[0] as { id?: string })?.id, 'hud_srv_1');
 
     // Remounting Scrolls on external card updates the leak warning banner.
     await modals.mountArenaTab('scrolls', container, state, hostStub);
@@ -608,8 +614,12 @@ test('mountArenaTab tracks current selected hand card dynamically in scrolls and
     assert.ok(proposeBtn);
     const p2 = nextPost();
     proposeBtn.click();
+    assert.equal(posted.length, 1, 'calendar triage POST must wait until 10s recall expires (#84)');
+    for (let i = 0; i < 20 && !state.recall; i += 1) await new Promise((r) => setTimeout(r, 5));
+    await modals.flushPendingRecall(state, hostStub);
     await p2;
     assert.match(posted[1]?.body.payloadText ?? '', /External Deck \(alex@partner\.example\.org\)/);
+    assert.equal((state.queue[0] as { id?: string })?.id, 'hud_srv_2');
 
     await modals.mountArenaTab('chrono', container, state, hostStub);
     assert.match(collectText(container), /Target: External Deck \(alex@partner\.example\.org\)/);
@@ -657,4 +667,139 @@ test('chrono-grid.js excludes cancelled events from load, buffers, display colum
   assert.equal(model.safeSlots[0].safe, true);
   assert.equal(model.safeSlots[0].conflictsWithEvent, false);
   assert.equal(model.safeSlots[0].conflictsWithBuffer, false);
+});
+
+test('Recall Undo cancels /api/triage, /api/contacts, and /api/persona writes, serializes rapid toggles, and rolls back rejected commits (#84)', async () => {
+  const modals = await import(pathToFileURL(path.join(PUBLIC_DIR, 'hud-modals.js')).href);
+  const { container } = createMockDocument();
+  const posted: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const state = {
+    spire: { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 1, accuracy_shield: 1, culls_count: 0 },
+    ownerDomain: 'example.com',
+    hand: [{ id: 1, message_id: 'm1', thread_key: 't1', from_addr: 'vip@example.org', subject: 'Hello' }],
+    events: [],
+    slots: [],
+    scrolls: [],
+    contacts: [{ email: 'vip@example.org', name: 'VIP', orgDomain: 'example.org', vipTier: 0, replyCount: 3, lastReplyAt: '2026-12-30T10:00:00Z' }],
+    persona: { brevity: 3, warmth: 3, directness: 3, initiatives: ['Ship v2'], styleAttunementPct: 80, restDays: [] },
+    deckPurityPct: 100,
+    noiseSenders: [],
+    focusCharters: [{ id: 'fc-1', label: 'Morning Focus', startHourUtc: 15, endHourUtc: 16, protected: true }],
+    jokers: ['dawn_shield'],
+    queue: [] as Array<{ id: string; kind: string; title: string; state: string; digestShort: string }>,
+    sel: 0,
+    clears: 0,
+    chain: 0,
+    combo: null,
+    tab: 'contacts' as 'contacts' | 'style' | 'chrono',
+    senderFilter: null,
+    demoMode: false,
+    authMode: 'live' as const,
+    csrfToken: 'csrf-84',
+    apiError: null,
+    recall: null as null | { left: number; label: string; undo: () => void },
+    timer: null as ReturnType<typeof setInterval> | null,
+  };
+  const host = {
+    post: async (p: string, body: unknown): Promise<unknown> => {
+      posted.push({ path: p, body: body as Record<string, unknown> });
+      return p === '/api/triage'
+        ? { ok: true, id: 'hud_real_uuid_1', digestSha256: '12345678abcdef' }
+        : { ok: true };
+    },
+    setTab: () => {},
+    render: () => {},
+    remount: () => {},
+  };
+  const triggerUndo = () => {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    const fn = state.recall?.undo;
+    state.recall = null;
+    fn?.();
+  };
+
+  try {
+    // 1. Triage stage -> Recall cancels remote POST completely.
+    await modals.queueAction(state, host, 'reply', 'Draft Reply', 'Plain text body');
+    assert.equal(posted.length, 0);
+    assert.equal(state.queue.length, 1);
+    triggerUndo();
+    await modals.flushPendingRecall(state, host);
+    assert.equal(posted.length, 0);
+    assert.equal(state.queue.length, 0);
+
+    // 2. Triage flush replaces temporary q_ ID with server hud_ ID.
+    await modals.queueAction(state, host, 'reply', 'Accepted Reply', 'Accepted body');
+    assert.equal(posted.length, 0);
+    await modals.flushPendingRecall(state, host);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0]?.path, '/api/triage');
+    assert.equal(state.queue[0]?.id, 'hud_real_uuid_1');
+    assert.equal(state.queue[0]?.digestShort, '12345678');
+
+    // 3. VIP toggle -> Recall cancels remote POST and restores tier 0.
+    await modals.mountArenaTab('contacts', container, state, host);
+    const vipBtn = findElements(container, (el) => el.tagName === 'BUTTON' && /^(Promote|Remove) VIP$/.test(el.textContent ?? ''))[0];
+    assert.ok(vipBtn);
+    vipBtn.click();
+    assert.equal(state.contacts[0]?.vipTier, 1);
+    assert.equal(posted.length, 1);
+    triggerUndo();
+    await modals.flushPendingRecall(state, host);
+    assert.equal(posted.length, 1);
+    assert.equal(state.contacts[0]?.vipTier, 0);
+
+    // 4. Rapid repeated VIP toggle serializes previous commit before starting next recall; rejected live write rolls back.
+    await modals.mountArenaTab('contacts', container, state, host);
+    const rapid1 = findElements(container, (el) => el.tagName === 'BUTTON' && /^(Promote|Remove) VIP$/.test(el.textContent ?? ''))[0];
+    assert.ok(rapid1);
+    rapid1.click();
+    assert.equal(state.contacts[0]?.vipTier, 1);
+    const rapid2 = findElements(container, (el) => el.tagName === 'BUTTON' && /^(Promote|Remove) VIP$/.test(el.textContent ?? ''))[0];
+    assert.ok(rapid2);
+    // rapid2 flushes rapid1 (tier 1, succeeds) then queues rapid2 (tier 0, fails -> rolls back to 1).
+    let contactPosts = 0;
+    const origPost = host.post;
+    host.post = async (p: string, body: unknown) => {
+      if (p === '/api/contacts') {
+        contactPosts += 1;
+        if (contactPosts === 2) {
+          posted.push({ path: p, body: body as Record<string, unknown> });
+          return null;
+        }
+      }
+      return origPost(p, body);
+    };
+    rapid2.click();
+    await modals.flushPendingRecall(state, host);
+    host.post = origPost;
+    assert.equal(contactPosts, 2);
+    assert.equal(state.contacts[0]?.vipTier, 1, 'rejected second toggle should roll back to previous tier');
+
+    // 5. Persona save -> Recall cancels /api/persona POST.
+    state.tab = 'style';
+    await modals.mountArenaTab('style', container, state, host);
+    const saveBtn = findElements(container, (el) => el.tagName === 'BUTTON' && /Save/i.test(el.textContent ?? ''))[0];
+    assert.ok(saveBtn);
+    const beforeCount = posted.length;
+    saveBtn.click();
+    assert.equal(posted.length, beforeCount);
+    triggerUndo();
+    await modals.flushPendingRecall(state, host);
+    assert.equal(posted.length, beforeCount);
+
+    // 6. Focus charter toggle -> Recall cancels /api/persona POST.
+    state.tab = 'chrono';
+    await modals.mountArenaTab('chrono', container, state, host);
+    const focusBtn = findElements(container, (el) => el.tagName === 'BUTTON' && /Protect|Unprotect|Focus/i.test(el.textContent ?? ''))[0];
+    assert.ok(focusBtn);
+    focusBtn.click();
+    assert.equal(posted.length, beforeCount);
+    triggerUndo();
+    await modals.flushPendingRecall(state, host);
+    assert.equal(posted.length, beforeCount);
+    assert.equal(state.focusCharters[0]?.protected, true);
+  } finally {
+    if (state.timer) clearInterval(state.timer);
+  }
 });
