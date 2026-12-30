@@ -60,22 +60,74 @@ export function burst(S, label, base, m0, kind, opts = {}) {
         }
     };
 }
-export function recall(S, host, label, undo) {
-    if (S.timer)
+let recallSeq = 0;
+let commitQueue = Promise.resolve();
+const vipWriteSeq = new Map();
+let attunementWriteSeq = 0;
+let focusWriteSeq = 0;
+let personaProfileWriteSeq = 0;
+function isWriteFailed(res) {
+    return !res || (typeof res === 'object' && res.ok === false);
+}
+function revertXpOnly(S, xpDelta) {
+    if (xpDelta <= 0)
+        return;
+    S.spire.clarity_xp = Math.max(0, S.spire.clarity_xp - xpDelta);
+    S.spire.rank_key = rankForXp(S.spire.clarity_xp);
+}
+function enqueueCommit(fn) {
+    const next = commitQueue.then(fn, fn);
+    commitQueue = next.catch(() => { });
+    return next;
+}
+export async function flushPendingRecall(S, host) {
+    if (!S.recall) {
+        await commitQueue;
+        return;
+    }
+    if (S.timer) {
         clearInterval(S.timer);
-    S.recall = { left: 10, label, undo };
+        S.timer = null;
+    }
+    const pending = S.recall;
+    S.recall = null;
+    host?.render();
+    if (pending.commit) {
+        await enqueueCommit(pending.commit);
+    }
+    else {
+        await commitQueue;
+    }
+}
+export function recall(S, host, label, undo, commit) {
+    if (S.timer) {
+        clearInterval(S.timer);
+        S.timer = null;
+    }
+    if (S.recall?.commit) {
+        void enqueueCommit(S.recall.commit);
+    }
+    S.recall = commit ? { left: 10, label, undo, commit } : { left: 10, label, undo };
     S.timer = setInterval(() => {
         if (!S.recall)
             return;
         if (--S.recall.left <= 0) {
-            if (S.timer)
+            if (S.timer) {
                 clearInterval(S.timer);
+                S.timer = null;
+            }
+            const done = S.recall;
             S.recall = null;
+            host.render();
+            if (done.commit) {
+                void enqueueCommit(done.commit);
+            }
+            return;
         }
         host.render();
     }, 1000);
 }
-export async function queueAction(S, host, kind, title, payloadText, cLabel = 'Wax Seal', chips = 25, mult = 1.5, bKind, extraUndo, burstOpts) {
+export async function queueAction(S, host, kind, title, payloadText, cLabel = 'Wax Seal', chips = 25, mult = 1.5, bKind, extraUndo, burstOpts, extraCommit) {
     let d = 'digest-local';
     if (crypto.subtle) {
         const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payloadText));
@@ -84,15 +136,39 @@ export async function queueAction(S, host, kind, title, payloadText, cLabel = 'W
             .map((b) => b.toString(16).padStart(2, '0'))
             .join('');
     }
-    const id = `q_${Date.now()}`;
+    recallSeq += 1;
+    const tempId = `q_${Date.now()}_${recallSeq}`;
+    const xpBefore = S.spire.clarity_xp;
     const undoScore = burst(S, cLabel, chips, mult, bKind, burstOpts);
-    S.queue.unshift({ id, kind, title, state: 'pending', digestShort: d });
+    const xpAdded = S.spire.clarity_xp - xpBefore;
+    S.queue.unshift({ id: tempId, kind, title, state: 'pending', digestShort: d });
     recall(S, host, title, () => {
-        S.queue = S.queue.filter((x) => x.id !== id);
+        S.queue = S.queue.filter((x) => x.id !== tempId);
         undoScore();
         extraUndo?.();
+    }, async () => {
+        if (S.demoMode)
+            return;
+        const res = (await host.post('/api/triage', { kind, title, payloadText }));
+        if (isWriteFailed(res)) {
+            S.queue = S.queue.filter((x) => x.id !== tempId);
+            revertXpOnly(S, xpAdded);
+            extraUndo?.();
+            host.render();
+            return;
+        }
+        if (typeof res?.id === 'string' && res.id.trim()) {
+            const serverId = res.id.trim();
+            const serverDigest = typeof res.digestSha256 === 'string' && res.digestSha256.trim()
+                ? res.digestSha256.trim().slice(0, 8)
+                : d;
+            S.queue = S.queue.map((x) => x.id === tempId ? { ...x, id: serverId, digestShort: serverDigest } : x);
+            host.render();
+        }
+        if (extraCommit) {
+            await extraCommit();
+        }
     });
-    void host.post('/api/triage', { kind, title, payloadText });
     host.render();
 }
 export async function swapJoker(S, host, index) {
@@ -147,13 +223,22 @@ export function runAction(name, S, host) {
             attunementPct: S.persona.styleAttunementPct,
             onStage: (res) => {
                 const prev = S.persona.styleAttunementPct;
+                const attunementChanged = res.nextAttunementPct !== prev;
+                const seq = attunementChanged ? ++attunementWriteSeq : attunementWriteSeq;
                 S.persona.styleAttunementPct = res.nextAttunementPct;
-                if (res.nextAttunementPct !== prev) {
-                    void host.post('/api/persona', { styleAttunementPct: res.nextAttunementPct });
-                }
                 void queueAction(S, host, 'reply', res.title, res.payloadText, 'Swift Reply', 30, 1.5, 'reply', () => {
-                    S.persona.styleAttunementPct = prev;
-                }, { isVip, unedited: res.acceptedUnedited });
+                    if (attunementChanged && attunementWriteSeq === seq) {
+                        S.persona.styleAttunementPct = prev;
+                    }
+                }, { isVip, unedited: res.acceptedUnedited }, attunementChanged
+                    ? async () => {
+                        const ok = await host.post('/api/persona', { styleAttunementPct: res.nextAttunementPct });
+                        if (isWriteFailed(ok) && attunementWriteSeq === seq) {
+                            S.persona.styleAttunementPct = prev;
+                            host.render();
+                        }
+                    }
+                    : undefined);
             },
         });
     }
@@ -212,17 +297,34 @@ export async function mountArenaTab(tab, mount, S, host) {
             },
             onProtectFocus: (id) => {
                 const prev = S.focusCharters;
-                S.focusCharters = prev.map((c) => (c.id === id ? { ...c, protected: !c.protected } : c));
+                const nextCharters = prev.map((c) => (c.id === id ? { ...c, protected: !c.protected } : c));
+                const initiativesMd = S.persona.initiatives.map((x) => `- ${x}`).join('\n');
+                const seq = ++focusWriteSeq;
+                S.focusCharters = nextCharters;
+                const xpBefore = S.spire.clarity_xp;
                 const undoScore = burst(S, 'Focus Shield', 20, 1.5);
+                const xpAdded = S.spire.clarity_xp - xpBefore;
                 recall(S, host, `Focus ${id}`, () => {
-                    S.focusCharters = prev;
+                    if (focusWriteSeq === seq) {
+                        S.focusCharters = prev;
+                        if (S.tab === 'chrono')
+                            host.remount();
+                    }
                     undoScore();
-                    if (S.tab === 'chrono')
-                        host.remount();
-                });
-                void host.post('/api/persona', {
-                    initiativesMd: S.persona.initiatives.map((x) => `- ${x}`).join('\n'),
-                    focusCharters: S.focusCharters,
+                }, async () => {
+                    if (S.demoMode)
+                        return;
+                    const res = await host.post('/api/persona', {
+                        initiativesMd,
+                        focusCharters: nextCharters,
+                    });
+                    if (isWriteFailed(res) && focusWriteSeq === seq) {
+                        S.focusCharters = prev;
+                        revertXpOnly(S, xpAdded);
+                        host.render();
+                        if (S.tab === 'chrono')
+                            host.remount();
+                    }
                 });
                 host.render();
             },
@@ -232,16 +334,34 @@ export async function mountArenaTab(tab, mount, S, host) {
         const { mountContactsHub } = await import('./contacts-hub.js');
         mountContactsHub(mount, { contacts: S.contacts }, {
             onToggleVip: (addr, vipTier) => {
-                const prev = S.contacts;
+                const key = addr.trim().toLowerCase();
+                const prevTier = S.contacts.find((c) => c.email.trim().toLowerCase() === key)?.vipTier;
+                const seq = (vipWriteSeq.get(key) ?? 0) + 1;
+                vipWriteSeq.set(key, seq);
+                const xpBefore = S.spire.clarity_xp;
                 const undo = burst(S, 'VIP Beacon', 20, 1.5, 'reply', { isVip: vipTier > 0 });
-                S.contacts = prev.map((c) => (c.email === addr ? { ...c, vipTier } : c));
+                const xpAdded = S.spire.clarity_xp - xpBefore;
+                S.contacts = S.contacts.map((c) => (c.email.trim().toLowerCase() === key ? { ...c, vipTier } : c));
+                const restoreTier = () => {
+                    if (vipWriteSeq.get(key) === seq && prevTier !== undefined) {
+                        S.contacts = S.contacts.map((c) => (c.email.trim().toLowerCase() === key ? { ...c, vipTier: prevTier } : c));
+                        if (S.tab === 'contacts')
+                            host.remount();
+                    }
+                };
                 recall(S, host, `VIP ${addr}`, () => {
-                    S.contacts = prev;
+                    restoreTier();
                     undo();
-                    if (S.tab === 'contacts')
-                        host.remount();
+                }, async () => {
+                    if (S.demoMode)
+                        return;
+                    const res = await host.post('/api/contacts', { addr, vipTier });
+                    if (isWriteFailed(res) && vipWriteSeq.get(key) === seq) {
+                        restoreTier();
+                        revertXpOnly(S, xpAdded);
+                        host.render();
+                    }
                 });
-                void host.post('/api/contacts', { addr, vipTier });
                 host.render();
             },
             onFilterSender: (addr) => {
@@ -256,25 +376,41 @@ export async function mountArenaTab(tab, mount, S, host) {
         mountStyleQuest(mount, { persona: S.persona, deckPurityPct: S.deckPurityPct, noiseSenders: S.noiseSenders }, {
             onSavePersona: (p) => {
                 const prev = { ...S.persona };
+                const seq = ++personaProfileWriteSeq;
+                const xpBefore = S.spire.clarity_xp;
                 const undo = burst(S, 'Voice Mirror', 30, 1.5);
+                const xpAdded = S.spire.clarity_xp - xpBefore;
+                const initiatives = [...p.initiatives];
                 S.persona = {
                     ...prev,
                     brevity: p.brevity,
                     warmth: p.warmth,
                     directness: p.directness,
-                    initiatives: [...p.initiatives],
+                    initiatives,
                     styleAttunementPct: p.styleAttunementPct,
                 };
                 recall(S, host, 'Save persona', () => {
-                    S.persona = prev;
+                    if (personaProfileWriteSeq === seq) {
+                        S.persona = prev;
+                        if (S.tab === 'style')
+                            host.remount();
+                    }
                     undo();
-                    if (S.tab === 'style')
-                        host.remount();
-                });
-                void host.post('/api/persona', {
-                    initiativesMd: p.initiatives.map((x) => `- ${x}`).join('\n'),
-                    styleMd: p.styleSummary,
-                    styleAttunementPct: p.styleAttunementPct,
+                }, async () => {
+                    if (S.demoMode)
+                        return;
+                    const res = await host.post('/api/persona', {
+                        initiativesMd: initiatives.map((x) => `- ${x}`).join('\n'),
+                        styleMd: p.styleSummary,
+                        styleAttunementPct: p.styleAttunementPct,
+                    });
+                    if (isWriteFailed(res) && personaProfileWriteSeq === seq) {
+                        S.persona = prev;
+                        revertXpOnly(S, xpAdded);
+                        host.render();
+                        if (S.tab === 'style')
+                            host.remount();
+                    }
                 });
                 host.render();
             },
