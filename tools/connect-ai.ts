@@ -64,7 +64,7 @@ function buildAliases(): Readonly<Record<string, AllowedClient>> {
   const openAiEntry = AI_CLIENTS.find((c) => c.id === 'openai');
   const primaryOpenAiAlias = openAiEntry?.aliases.find((a) => a !== 'codex') ?? openAiEntry?.aliases[0];
   if (primaryOpenAiAlias) out['openai'] = primaryOpenAiAlias;
-  const xAiEntry = AI_CLIENTS.find((c) => c.docUrl.includes('x.ai'));
+  const xAiEntry = AI_CLIENTS.find((c) => c.id === 'grok');
   if (xAiEntry) out['xai'] = xAiEntry.id;
   return out;
 }
