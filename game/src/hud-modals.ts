@@ -828,14 +828,35 @@ export async function signOutOwnerSession(S: ArenaHostState, host: ArenaHostApi)
   const headers: Record<string, string> = {};
   if (S.csrfToken) headers['x-assistwen-csrf'] = S.csrfToken;
   try {
-    await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin', headers });
-  } catch { /* clear local view even if offline */ }
+    const r = await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin', headers });
+    if (!r.ok) {
+      S.apiError = `Sign-out failed (${r.status}). Session may still be active.`;
+      host.render();
+      return;
+    }
+  } catch {
+    S.apiError = 'Network error signing out. Session may still be active.';
+    host.render();
+    return;
+  }
+  S.spire = { clarity_xp: 0, rank_key: 'Dawnlight', streak_days: 0, accuracy_shield: 0, culls_count: 0 };
+  S.ownerDomain = 'example.com';
+  S.persona = { brevity: 3, warmth: 3, directness: 3, initiatives: [], styleAttunementPct: 80, restDays: [] };
   S.hand = [];
   S.events = [];
   S.slots = [];
   S.scrolls = [];
   S.contacts = [];
   S.queue = [];
+  S.noiseSenders = [];
+  S.focusCharters = [];
+  S.jokers = ['dawn_shield'];
+  S.deckPurityPct = 100;
+  S.senderFilter = null;
+  S.sel = 0;
+  S.clears = 0;
+  S.chain = 0;
+  S.combo = null;
   S.demoMode = false;
   S.authMode = 'unauthenticated';
   S.csrfToken = null;
@@ -884,6 +905,11 @@ export function openAuthDialog(S: ArenaHostState, host: ArenaHostApi, message?: 
       S.csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken : null;
       input.value = '';
       dlg.close();
+      const u = new URL(location.href);
+      if (u.searchParams.has('demo')) {
+        u.searchParams.delete('demo');
+        history.replaceState(null, '', u.pathname + u.search + u.hash);
+      }
       if (host.reload) await host.reload();
     } catch {
       setMsg('Network error reaching /api/session.');

@@ -63,17 +63,10 @@ function render(): void {
     ['detailBody', cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : ''],
   ] as const) txt(id, x);
 
-  const sb = $('sessionBtn');
-  if (sb) sb.textContent = S.authMode === 'live' ? 'Sign out' : S.authMode === 'demo' ? 'Demo (Sign in)' : 'Sign in';
-  const cb = $('comboBanner');
-  if (cb) { cb.classList.toggle('hidden', !S.combo); if (S.combo) cb.textContent = `${S.combo.label}: ${S.combo.chips} x ${S.combo.mult.toFixed(1)} = +${S.combo.xp} XP`; }
-  $('hudToast')?.classList.toggle('hidden', !S.apiError);
-  if (S.apiError) txt('hudToast', S.apiError);
-  const fb = $('filterBar');
-  if (fb) {
-    fb.classList.toggle('hidden', !S.senderFilter);
-    if (S.senderFilter) fb.replaceChildren(el('span', 'pill shield', `Filtered: ${S.senderFilter}`), btn('btn-ghost', 'Clear', () => { S.senderFilter = null; S.sel = 0; render(); }));
-  }
+  const u = $('sessionBtn'); if (u) u.textContent = S.authMode === 'live' ? 'Sign out' : S.authMode === 'demo' ? 'Demo' : 'Sign in';
+  const cb = $('comboBanner'); if (cb) { cb.classList.toggle('hidden', !S.combo); if (S.combo) cb.textContent = `${S.combo.label}: ${S.combo.chips} x ${S.combo.mult.toFixed(1)} = +${S.combo.xp} XP`; }
+  $('hudToast')?.classList.toggle('hidden', !S.apiError); if (S.apiError) txt('hudToast', S.apiError);
+  const fb = $('filterBar'); if (fb) { fb.classList.toggle('hidden', !S.senderFilter); if (S.senderFilter) fb.replaceChildren(el('span', 'pill shield', `Filtered: ${S.senderFilter}`), btn('btn-ghost', 'Clear', () => { S.senderFilter = null; S.sel = 0; render(); })); }
   $('jokerStrip')?.replaceChildren(...S.jokers.slice(0, 3).map((id, i) => btn('joker-slot', id.replace(/_/g, ' '), () => void mod().then((m) => m.swapJoker(S, host, i)))), el('span', 'pill shield', `Chain ${S.chain} | ${(1 + Math.min(4, S.chain) * 0.5).toFixed(1)}x`));
   const cards = v.map((c, i) => {
     const b = btn('hand-card', '', () => { S.sel = i; render(); });
@@ -97,22 +90,20 @@ function render(): void {
 }
 
 const act = (name: string) => void mod().then((m) => m.runAction(name, S, host));
-const openQuiet = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
-const openPal = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: openQuiet }, q));
+const oq = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
+const op = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: oq }, q));
 
-for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']] as const) {
-  $(id)!.onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id)!.setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion') render(); };
-}
-$('quietSpireBtn')!.onclick = openQuiet;
+for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']] as const) $(id)!.onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id)!.setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion') render(); };
+$('quietSpireBtn')!.onclick = oq;
 $('sessionBtn')!.onclick = () => void mod().then((m) => (S.authMode === 'live' ? m.signOutOwnerSession(S, host) : m.openAuthDialog(S, host)));
 $('closeQuietBtn')!.onclick = () => $<HTMLDialogElement>('quietDialog')?.close();
-$('paletteBtn')!.onclick = () => openPal();
-$<HTMLInputElement>('paletteInput')!.oninput = (e) => openPal((e.target as HTMLInputElement).value);
-$('recallUndoBtn')!.onclick = () => { if (!S.recall) return; if (S.timer) clearInterval(S.timer); const fn = S.recall.undo; S.recall = null; fn(); render(); };
+$('paletteBtn')!.onclick = () => op();
+$<HTMLInputElement>('paletteInput')!.oninput = (e) => op((e.target as HTMLInputElement).value);
+$('recallUndoBtn')!.onclick = () => { if (!S.recall) return; if (S.timer) clearInterval(S.timer); const f = S.recall.undo; S.recall = null; f(); render(); };
 document.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset['act']!); });
 document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset['tab'] as ArenaTab); });
 
-document.addEventListener('keydown', (e) => void mod().then((m) => m.handleHudKeydown(e, S, host, { act, openPal, undo: () => $('recallUndoBtn')?.click() })));
+document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); op(); return; } void mod().then((m) => m.handleHudKeydown(e, S, host, { act, openPal: op, undo: () => $('recallUndoBtn')?.click() })); });
 
 async function bootstrap(): Promise<void> {
   if (new URLSearchParams(location.search).get('demo') === '1') { await (await mod()).enterDemoMode(S, host); return; }

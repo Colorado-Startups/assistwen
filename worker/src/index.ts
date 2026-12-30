@@ -58,6 +58,7 @@ type SessionVerifyResult =
 async function verifySessionCookie(request: Request, stub: SpireStub, origin: string): Promise<{
   readonly token: string | null;
   readonly result: SessionVerifyResult;
+  readonly verifyFailed?: boolean;
 }> {
   const token = parseCookies(request).get(OWNER_SESSION_COOKIE)?.trim() || null;
   if (!token) return { token: null, result: { valid: false } };
@@ -68,7 +69,7 @@ async function verifySessionCookie(request: Request, stub: SpireStub, origin: st
       body: JSON.stringify({ token }),
     }),
   );
-  if (!res.ok) return { token, result: { valid: false } };
+  if (!res.ok) return { token, result: { valid: false }, verifyFailed: true };
   const data = (await res.json()) as { valid?: boolean; csrfToken?: string; expiresAtMs?: number };
   if (!data.valid || typeof data.csrfToken !== 'string' || typeof data.expiresAtMs !== 'number') {
     return { token, result: { valid: false } };
@@ -191,7 +192,10 @@ async function handleApiSessionRoute(request: Request, env: Env, stub: SpireStub
       return json({ ok: false, error: 'csrf_origin_mismatch' }, 403, baseHeaders);
     }
     const hasBearerOwner = verifyBearerHeader(request.headers.get('authorization'), env.MCP_BEARER_TOKEN);
-    const { token, result } = await verifySessionCookie(request, stub, u.origin);
+    const { token, result, verifyFailed } = await verifySessionCookie(request, stub, u.origin);
+    if (verifyFailed && !hasBearerOwner) {
+      return json({ ok: false, error: 'session_verify_failed' }, 500, baseHeaders);
+    }
     if (result.valid && !hasBearerOwner) {
       const csrfHeader = request.headers.get('x-assistwen-csrf')?.trim() ?? '';
       if (!csrfHeader || !constantTimeEqual(csrfHeader, result.csrfToken)) {

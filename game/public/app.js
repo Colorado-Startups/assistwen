@@ -79,9 +79,9 @@ function render() {
         ['detailBody', cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : ''],
     ])
         txt(id, x);
-    const sb = $('sessionBtn');
-    if (sb)
-        sb.textContent = S.authMode === 'live' ? 'Sign out' : S.authMode === 'demo' ? 'Demo (Sign in)' : 'Sign in';
+    const u = $('sessionBtn');
+    if (u)
+        u.textContent = S.authMode === 'live' ? 'Sign out' : S.authMode === 'demo' ? 'Demo' : 'Sign in';
     const cb = $('comboBanner');
     if (cb) {
         cb.classList.toggle('hidden', !S.combo);
@@ -124,23 +124,26 @@ function render() {
     void import('./spire-canvas.js').then((m) => m.drawSpire($('spireCanvas'), { xp: S.spire.clarity_xp, clears: S.clears, rank, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, reducedMotion: document.body.dataset['reducedMotion'] === 'true' }));
 }
 const act = (name) => void mod().then((m) => m.runAction(name, S, host));
-const openQuiet = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
-const openPal = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: openQuiet }, q));
-for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']]) {
+const oq = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
+const op = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: oq }, q));
+for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']])
     $(id).onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id).setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion')
         render(); };
-}
-$('quietSpireBtn').onclick = openQuiet;
+$('quietSpireBtn').onclick = oq;
 $('sessionBtn').onclick = () => void mod().then((m) => (S.authMode === 'live' ? m.signOutOwnerSession(S, host) : m.openAuthDialog(S, host)));
 $('closeQuietBtn').onclick = () => $('quietDialog')?.close();
-$('paletteBtn').onclick = () => openPal();
-$('paletteInput').oninput = (e) => openPal(e.target.value);
+$('paletteBtn').onclick = () => op();
+$('paletteInput').oninput = (e) => op(e.target.value);
 $('recallUndoBtn').onclick = () => { if (!S.recall)
     return; if (S.timer)
-    clearInterval(S.timer); const fn = S.recall.undo; S.recall = null; fn(); render(); };
+    clearInterval(S.timer); const f = S.recall.undo; S.recall = null; f(); render(); };
 document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset['act']); });
 document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset['tab']); });
-document.addEventListener('keydown', (e) => void mod().then((m) => m.handleHudKeydown(e, S, host, { act, openPal, undo: () => $('recallUndoBtn')?.click() })));
+document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    op();
+    return;
+} void mod().then((m) => m.handleHudKeydown(e, S, host, { act, openPal: op, undo: () => $('recallUndoBtn')?.click() })); });
 async function bootstrap() {
     if (new URLSearchParams(location.search).get('demo') === '1') {
         await (await mod()).enterDemoMode(S, host);
