@@ -23,7 +23,7 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "build": "npm run build:hud && npm run build:bin",

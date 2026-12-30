@@ -41,10 +41,10 @@ test('validates HTTPS MCP endpoints, allows OpenAI/Grok hosts, and rejects .cn a
   assert.throws(() => connectClient('unknown-ai-client', 'https://spire.example.workers.dev'));
 });
 
-test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, YAML, aliases, and uninstall', () => {
+test('connects all 23 AI clients atomically with 0600 mode, .bak, JSONC, TOML, YAML, aliases, and uninstall', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistwen-connect-'));
   try {
-    assert.equal(ALLOWED_CLIENTS.length, 24);
+    assert.equal(ALLOWED_CLIENTS.length, 23);
     const url = 'https://spire.example.workers.dev';
 
     // JSONC comment stripping + preserve existing servers + backup creation
@@ -122,7 +122,7 @@ test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
     const xaiAlias = connectClient('xai', url, { configPath: path.join(tmp, 'xai.toml'), dryRun: true });
     assert.equal(xaiAlias.client, 'grok');
 
-    // Verify expected default config paths across all 13 clients (12 distinct paths)
+    // Verify expected default config paths across all 23 clients (20 distinct paths)
     assert.equal(resolveClientPath('antigravity', { homeDir: tmp }), path.join(tmp, '.gemini', 'antigravity', 'mcp_config.json'));
     assert.equal(resolveClientPath('gemini', { homeDir: tmp }), path.join(tmp, '.gemini', 'settings.json'));
     assert.equal(resolveClientPath('devin', { homeDir: tmp }), path.join(tmp, '.config', 'devin', 'mcp.json'));
@@ -142,7 +142,7 @@ test('connects all 13 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
     const paths = new Set(ALLOWED_CLIENTS.map((c) => resolveClientPath(c, { homeDir: tmp, cwd: tmp, platform: 'linux' })));
     assert.equal(paths.size, 20);
 
-    // Uniform validateMcpUrl acceptance across all 13 clients (e.g. parentheses in path, hyphenated workers.dev labels)
+    // Uniform validateMcpUrl acceptance across all 23 clients (e.g. parentheses in path, hyphenated workers.dev labels)
     for (const c of ALLOWED_CLIENTS) {
       assert.equal(connectClient(c, 'https://example.com/team(v2)', { dryRun: true }).mcpUrl, 'https://example.com/team(v2)/mcp');
       assert.equal(connectClient(c, 'https://assistwen-spire.myacct.workers.dev', { dryRun: true }).mcpUrl, 'https://assistwen-spire.myacct.workers.dev/mcp');
