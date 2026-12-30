@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // AssistwenSpire SQLite Durable Object with FTS5, OAuth 2.1 tokens, and WebSocket Hibernation API ($0 no-card tier).
 
+import { escapeHtml } from '@colorado-startups/character-kit/worker';
 import { durableSql, type DurableStorage, type Sql, type SqlValue } from '../../src/store/sql.ts';
 import { migrateSql } from '../../src/store/schema-statements.ts';
 import {
@@ -107,15 +108,6 @@ function normalizeUtcIso(raw: string): string {
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) throw new Error('Invalid timestamp');
   return d.toISOString();
-}
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function renderAuthorizeHtml(params: {

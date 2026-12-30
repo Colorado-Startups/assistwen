@@ -7,6 +7,7 @@ import {
   DUAL_SPEC_PROTOCOL_VERSIONS,
   LATEST_PROTOCOL_VERSION,
   SUPPORTED_PROTOCOL_VERSIONS,
+  jsonResponse,
 } from '@colorado-startups/character-kit/worker';
 import type { Sql } from '../../src/store/sql.ts';
 import { enqueueApproval, fetchMessageById, listCalendarWindow, listEligibleHandRows, threadKeyFor } from '../../src/store/messages.ts';
@@ -817,13 +818,7 @@ async function dispatchSingle(
 }
 
 function jsonResp(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-    },
-  });
+  return jsonResponse(data, status, undefined, { includeCsp: false, cacheControl: false });
 }
 
 /** Handles Streamable HTTP POST /mcp with JSON-RPC 2.0 single and batch dispatch. */

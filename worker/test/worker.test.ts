@@ -3142,3 +3142,55 @@ test('GET /api/calendar returns empty slots when 48h window is fully blocked bey
   assert.equal(calJson.events.length, 24);
   assert.deepEqual(calJson.slots, []);
 });
+
+test('character-kit v1.9.0 OAuth metadata gate and escapeHtml preserve exact Worker contracts', async () => {
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+
+  const prmRes = await worker.fetch(new Request('https://spire.example.com/.well-known/oauth-protected-resource'), env);
+  assert.equal(prmRes.status, 200);
+  assert.deepEqual(await prmRes.json(), {
+    resource: 'https://spire.example.com/mcp',
+    authorization_servers: ['https://spire.example.com'],
+    scopes_supported: ['assistwen:read', 'assistwen:propose'],
+    bearer_methods_supported: ['header'],
+  });
+
+  const asRes = await worker.fetch(new Request('https://spire.example.com/.well-known/oauth-authorization-server'), env);
+  assert.equal(asRes.status, 200);
+  assert.deepEqual(await asRes.json(), {
+    issuer: 'https://spire.example.com',
+    authorization_endpoint: 'https://spire.example.com/authorize',
+    token_endpoint: 'https://spire.example.com/token',
+    registration_endpoint: 'https://spire.example.com/register',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'],
+    scopes_supported: ['assistwen:read', 'assistwen:propose'],
+  });
+
+  const reg = await worker.fetch(
+    new Request('https://spire.example.com/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        redirect_uris: ['http://127.0.0.1:4555/callback'],
+        client_name: `A&B <C> "D" 'E'`,
+      }),
+    }),
+    env,
+  );
+  assert.equal(reg.status, 201);
+  const { client_id: clientId } = (await reg.json()) as { client_id: string };
+  const challenge = await computePkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk');
+  const authHtml = await worker.fetch(
+    new Request(
+      `https://spire.example.com/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent('http://127.0.0.1:4555/callback')}&code_challenge=${challenge}&code_challenge_method=S256`,
+    ),
+    env,
+  );
+  assert.equal(authHtml.status, 200);
+  const html = await authHtml.text();
+  assert.ok(html.includes('A&amp;B &lt;C&gt; &quot;D&quot; &#39;E&#39;'));
+});
