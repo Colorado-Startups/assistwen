@@ -2,6 +2,7 @@
 // OAuth 2.1 DCR + PKCE S256 metadata/handlers and HMAC-SHA256 /link verification.
 // Zero node:* imports so Cloudflare Workers run directly under Web Crypto.
 
+import { createAuthGate } from '@colorado-startups/character-kit/worker';
 import { computePkceChallenge } from '../../src/providers/pkce.ts';
 
 export interface RegisteredClient {
@@ -122,25 +123,29 @@ export function verifyBearerHeader(authHeader: string | null, expectedSecret: st
   return constantTimeEqual(presented, expectedSecret);
 }
 
+function createOAuthMetadataGate(origin: string) {
+  return createAuthGate({
+    mode: 'oauth',
+    verifyToken: () => false,
+    scopesSupported: ['assistwen:read', 'assistwen:propose'],
+    authorizationServer: {
+      issuer: origin,
+      authorization_endpoint: `${origin}/authorize`,
+      token_endpoint: `${origin}/token`,
+      registration_endpoint: `${origin}/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none'],
+      scopes_supported: ['assistwen:read', 'assistwen:propose'],
+    },
+  });
+}
+
 export function oauthProtectedResourceMetadata(origin: string): Record<string, unknown> {
-  return {
-    resource: `${origin}/mcp`,
-    authorization_servers: [origin],
-    scopes_supported: ['assistwen:read', 'assistwen:propose'],
-    bearer_methods_supported: ['header'],
-  };
+  return createOAuthMetadataGate(origin).protectedResourceMetadata(origin, '/mcp')!;
 }
 
 export function oauthAuthorizationServerMetadata(origin: string): Record<string, unknown> {
-  return {
-    issuer: origin,
-    authorization_endpoint: `${origin}/authorize`,
-    token_endpoint: `${origin}/token`,
-    registration_endpoint: `${origin}/register`,
-    response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code'],
-    code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: ['assistwen:read', 'assistwen:propose'],
-  };
+  return createOAuthMetadataGate(origin).authorizationServerMetadata(origin)!;
 }
