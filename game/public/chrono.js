@@ -1,7 +1,8 @@
+const skip = (s) => /^(free|cancelled)$/i.test(s || '');
 export function computeLoadPct(events, workMinutes = 480) {
     let busy = 0;
     for (const ev of events) {
-        if (ev.busyStatus === 'free')
+        if (skip(ev.busyStatus))
             continue;
         const ms = Math.max(0, Date.parse(ev.endAt) - Date.parse(ev.startAt));
         if (Number.isFinite(ms))
@@ -39,7 +40,7 @@ export function findExternalRecipients(recipients, ownerDomain) {
 export function deriveOpenSlots(events, nowMs = Date.now()) {
     const base = Math.ceil(nowMs / 1_800_000) * 1_800_000;
     const busy = events
-        .filter((e) => e.busyStatus !== 'free')
+        .filter((e) => !skip(e.busyStatus))
         .map((e) => [Date.parse(e.startAt), Date.parse(e.endAt)])
         .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e));
     const out = [];

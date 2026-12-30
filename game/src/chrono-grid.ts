@@ -132,6 +132,7 @@ function normalizeEvent(event: ChronoGridEvent, index: number, ownerDomain = '')
   const endMs = Date.parse(endAt);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
   const busyStatus = (event.busyStatus ?? event.busy_status ?? 'busy').toLowerCase();
+  if (busyStatus === 'cancelled') return null;
   const external = busyStatus !== 'free' && isExternalMeeting(event, ownerDomain);
   return {
     id: event.id ?? event.event_uid ?? `ev-${index}`,

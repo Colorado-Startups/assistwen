@@ -18,6 +18,7 @@ export const GOOGLE_LEAST_SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.freebusy',
   'https://www.googleapis.com/auth/drive.metadata.readonly',
   'https://www.googleapis.com/auth/contacts.readonly',
 ] as const;
@@ -350,7 +351,11 @@ export async function listGmailRecentMessages(
     .slice(0, capped);
   const out: GoogleMessageSummary[] = [];
   for (const id of ids) {
-    out.push(await getGmailMessage(fetchFn, bearer, id));
+    try {
+      out.push(await getGmailMessage(fetchFn, bearer, id));
+    } catch (err) {
+      if (!/HTTP 404/.test((err as Error).message)) throw err;
+    }
   }
   return out;
 }
@@ -373,15 +378,41 @@ export async function queryGoogleFreeBusy(
       items: calendarIds.map((id) => ({ id })),
     }),
   });
-  if (!res.ok) throw new Error(`Google Calendar freeBusy failed (HTTP ${res.status})`);
+  if (!res.ok) {
+    if (res.status === 403) {
+      throw new Error(
+        'Google Calendar freeBusy access denied (HTTP 403); reconnect Google OAuth to grant calendar.freebusy scope',
+      );
+    }
+    throw new Error(`Google Calendar freeBusy failed (HTTP ${res.status})`);
+  }
   const json = (await res.json()) as {
-    calendars?: Record<string, { busy?: Array<{ start?: string; end?: string }> }>;
+    calendars?: Record<
+      string,
+      {
+        busy?: Array<{ start?: string; end?: string }>;
+        errors?: Array<{ domain?: string; reason?: string }>;
+      }
+    >;
   };
   const busy: GoogleCalendarBusyWindow[] = [];
-  for (const cal of Object.values(json.calendars ?? {})) {
+  const calErrors: string[] = [];
+  for (const [calId, cal] of Object.entries(json.calendars ?? {})) {
+    if (Array.isArray(cal.errors) && cal.errors.length > 0) {
+      const reasons = cal.errors
+        .map((e) => e.reason || e.domain || 'unknown')
+        .join(', ');
+      calErrors.push(`${calId}: ${reasons}`);
+      continue;
+    }
     for (const slot of cal.busy ?? []) {
       if (slot.start && slot.end) busy.push({ start: slot.start, end: slot.end });
     }
+  }
+  if (calErrors.length > 0) {
+    throw new Error(
+      `Google Calendar freeBusy unavailable (${calErrors.join('; ')}); check calendar permissions or reconnect Google OAuth with calendar.freebusy scope`,
+    );
   }
   return busy;
 }

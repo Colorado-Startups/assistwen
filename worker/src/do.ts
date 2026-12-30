@@ -1377,10 +1377,12 @@ export class AssistwenSpire {
       const eMs = Date.parse(String(row['end_at']));
       if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
       if (eMs + bufferMs <= winStartMs || sMs - bufferMs >= winEndMs) continue;
+      const busyStatus = String(row['busy_status'] ?? 'busy');
+      if (busyStatus.toLowerCase() === 'cancelled') continue;
       out.push({
         startAt: new Date(sMs).toISOString(),
         endAt: new Date(eMs).toISOString(),
-        busyStatus: String(row['busy_status'] ?? 'busy'),
+        busyStatus,
       });
     }
     return out;
@@ -1397,7 +1399,7 @@ export class AssistwenSpire {
     if (u.pathname === '/api/calendar') {
       const events = this.sql.all<{
         event_uid: string; title: string; start_at: string; end_at: string; busy_status: string;
-      }>('SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events ORDER BY start_at ASC LIMIT 24');
+      }>("SELECT event_uid, title, start_at, end_at, busy_status FROM calendar_events WHERE LOWER(busy_status) != 'cancelled' ORDER BY start_at ASC LIMIT 24");
       const startMs = Date.now();
       const endMs = startMs + 48 * 3_600_000;
       const busy = this.loadCalendarBusyForWindow(startMs, endMs);

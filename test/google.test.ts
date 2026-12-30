@@ -6,6 +6,8 @@ import {
 } from '../src/providers/pkce.ts';
 import {
   GOOGLE_ALLOWED_HOSTS,
+  GOOGLE_LEAST_SCOPES,
+  buildGoogleAuthUrl,
   canonicalCalendarEventPayload,
   canonicalGmailDraftPayload,
   computeWaxSealDigest,
@@ -15,6 +17,7 @@ import {
   listGmailRecentMessages,
   listGoogleCalendarEvents,
   listGoogleContacts,
+  queryGoogleFreeBusy,
 } from '../src/providers/google.ts';
 import {
   EDGE_BODY_MAX_CHARS,
@@ -391,4 +394,103 @@ END:VCALENDAR</c:calendar-data></prop></propstat></response>
   assert.equal(calEvents.length, 1);
   assert.equal(calEvents[0]?.eventUid, 'icloud-ev-1');
   assert.equal(calEvents[0]?.provider, 'icloud');
+});
+
+test('GOOGLE_LEAST_SCOPES includes minimum calendar.freebusy and queryGoogleFreeBusy surfaces 403 and per-calendar errors (#78)', async () => {
+  const leastScopes = new Set<string>(GOOGLE_LEAST_SCOPES);
+  assert.ok(leastScopes.has('https://www.googleapis.com/auth/calendar.freebusy'));
+  assert.ok(!leastScopes.has('https://www.googleapis.com/auth/calendar'));
+  assert.ok(!leastScopes.has('https://www.googleapis.com/auth/calendar.readonly'));
+
+  const authUrl = new URL(
+    buildGoogleAuthUrl({
+      clientId: 'cid-1',
+      redirectUri: 'http://127.0.0.1:4555/callback',
+      state: 'st-1',
+      codeChallenge: 'c'.repeat(43),
+    }),
+  );
+  const scopes = new Set((authUrl.searchParams.get('scope') ?? '').split(' '));
+  assert.ok(scopes.has('https://www.googleapis.com/auth/calendar.freebusy'));
+
+  const okFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        calendars: {
+          primary: { busy: [{ start: '2026-12-30T16:00:00Z', end: '2026-12-30T16:30:00Z' }] },
+        },
+      }),
+    )) as typeof fetch;
+  const busy = await queryGoogleFreeBusy(okFetch, 'tok', '2026-12-30T15:00:00Z', '2026-12-30T18:00:00Z');
+  assert.deepEqual(busy, [{ start: '2026-12-30T16:00:00Z', end: '2026-12-30T16:30:00Z' }]);
+
+  const deniedFetch = (async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
+  await assert.rejects(
+    () => queryGoogleFreeBusy(deniedFetch, 'tok', '2026-12-30T15:00:00Z', '2026-12-30T18:00:00Z'),
+    /calendar\.freebusy/,
+  );
+
+  const partialErrorFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        calendars: {
+          primary: { busy: [] },
+          'team@example.org': { errors: [{ domain: 'global', reason: 'notFound' }] },
+        },
+      }),
+    )) as typeof fetch;
+  await assert.rejects(
+    () =>
+      queryGoogleFreeBusy(partialErrorFetch, 'tok', '2026-12-30T15:00:00Z', '2026-12-30T18:00:00Z', [
+        'primary',
+        'team@example.org',
+      ]),
+    /team@example\.org: notFound/,
+  );
+});
+
+test('listGmailRecentMessages skips vanished 404 messages while rethrowing 401 and 500 errors (#112)', async () => {
+  const makeMsgResp = (id: string, subject: string) =>
+    new Response(
+      JSON.stringify({
+        id,
+        threadId: `th-${id}`,
+        snippet: subject,
+        payload: {
+          headers: [
+            { name: 'From', value: 'sender@example.org' },
+            { name: 'To', value: 'owner@example.com' },
+            { name: 'Subject', value: subject },
+            { name: 'Date', value: '2026-12-30T16:00:00Z' },
+          ],
+        },
+      }),
+    );
+
+  const fetchWith404 = (async (input: string | URL | Request) => {
+    const u = String(input);
+    if (u.includes('/users/me/messages?')) {
+      return new Response(JSON.stringify({ messages: [{ id: 'm-1' }, { id: 'm-vanished' }, { id: 'm-3' }] }));
+    }
+    if (u.includes('/messages/m-1?')) return makeMsgResp('m-1', 'First');
+    if (u.includes('/messages/m-vanished?')) return new Response('Not Found', { status: 404 });
+    if (u.includes('/messages/m-3?')) return makeMsgResp('m-3', 'Third');
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const msgs = await listGmailRecentMessages(fetchWith404, 'tok', 5);
+  assert.deepEqual(
+    msgs.map((m) => m.id),
+    ['m-1', 'm-3'],
+  );
+
+  for (const status of [401, 500]) {
+    const fetchErr = (async (input: string | URL | Request) => {
+      const u = String(input);
+      if (u.includes('/users/me/messages?')) {
+        return new Response(JSON.stringify({ messages: [{ id: 'm-1' }] }));
+      }
+      return new Response('Error', { status });
+    }) as typeof fetch;
+    await assert.rejects(() => listGmailRecentMessages(fetchErr, 'tok', 5), new RegExp(`HTTP ${status}`));
+  }
 });
