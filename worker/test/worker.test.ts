@@ -3194,3 +3194,68 @@ test('character-kit v1.9.0 OAuth metadata gate and escapeHtml preserve exact Wor
   const html = await authHtml.text();
   assert.ok(html.includes('A&amp;B &lt;C&gt; &quot;D&quot; &#39;E&#39;'));
 });
+
+test('GET /api/calendar omits cancelled events from display and slot blocking (#111)', async (t) => {
+  const fixedNowMs = Date.parse('2026-12-30T16:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs });
+  t.after(() => t.mock.timers.reset());
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(fixedNowMs / 1000));
+
+  const syncBody = JSON.stringify({
+    accountId: 'gcal',
+    address: 'owner@example.com',
+    provider: 'google',
+    events: [
+      {
+        eventUid: 'ev-active-1',
+        provider: 'google',
+        title: 'Active Sync',
+        startAt: '2026-12-30T17:00:00Z',
+        endAt: '2026-12-30T17:30:00Z',
+        busyStatus: 'busy',
+      },
+      {
+        eventUid: 'ev-cancelled-1',
+        provider: 'google',
+        title: 'Cancelled Sync',
+        startAt: '2026-12-30T16:00:00Z',
+        endAt: '2026-12-30T16:30:00Z',
+        busyStatus: 'cancelled',
+      },
+    ],
+  });
+  const syncRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: {
+        'x-assistwen-ts': ts,
+        'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, syncBody),
+      },
+      body: syncBody,
+    }),
+    env,
+  );
+  assert.equal(syncRes.status, 200);
+
+  const calRes = await worker.fetch(
+    new Request('https://spire.example.com/api/calendar', {
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(calRes.status, 200);
+  const calJson = (await calRes.json()) as {
+    events: Array<{ event_uid: string; busy_status: string }>;
+    slots: Array<{ startAt: string; endAt: string }>;
+  };
+  assert.deepEqual(
+    calJson.events.map((e) => e.event_uid),
+    ['ev-active-1'],
+  );
+  assert.equal(calJson.slots.length, 3);
+  assert.equal(calJson.slots[0]!.startAt, '2026-12-30T16:00:00.000Z');
+});

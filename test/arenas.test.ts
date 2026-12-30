@@ -615,3 +615,44 @@ test('mountArenaTab tracks current selected hand card dynamically in scrolls and
     if (state.timer) clearInterval(state.timer);
   }
 });
+
+test('chrono-grid.js excludes cancelled events from load, buffers, display columns, and slot conflicts (#111)', async () => {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_DIR, 'chrono-grid.js')).href);
+  const events = [
+    {
+      id: 'ev-cancelled-ext',
+      title: 'Cancelled External Call',
+      startAt: '2026-12-14T16:00:00Z',
+      endAt: '2026-12-14T18:00:00Z',
+      busyStatus: 'cancelled',
+      isExternal: true,
+    },
+    {
+      id: 'ev-live',
+      title: 'Active Sync',
+      startAt: '2026-12-14T19:00:00Z',
+      endAt: '2026-12-14T19:30:00Z',
+      busyStatus: 'busy',
+    },
+  ];
+  assert.equal(mod.calculateBufferMinutes(events, 15, 'example.com'), 0);
+  const load = mod.computeChronoLoad(events, 480, 'example.com', '2026-12-14');
+  assert.equal(load.busyMinutes, 30);
+
+  const model = mod.buildChronoGridModel({
+    events,
+    slots: [{ id: 's-open', startAt: '2026-12-14T16:00:00Z', endAt: '2026-12-14T16:30:00Z' }],
+    focusCharters: [],
+    viewMode: 'day',
+    ownerDomain: 'example.com',
+  });
+  assert.equal(model.totalBufferMinutes, 0);
+  assert.equal(model.load.busyMinutes, 30);
+  assert.deepEqual(
+    model.days[0].events.map((ev: { id: string }) => ev.id),
+    ['ev-live'],
+  );
+  assert.equal(model.safeSlots[0].safe, true);
+  assert.equal(model.safeSlots[0].conflictsWithEvent, false);
+  assert.equal(model.safeSlots[0].conflictsWithBuffer, false);
+});
