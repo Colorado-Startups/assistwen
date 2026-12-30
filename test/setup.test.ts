@@ -54,9 +54,10 @@ test('initBuyerVault scaffolds all 7 buyer vault files safely and respects dryRu
       version: string;
       sha: string;
     };
+    const pkgJson = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
     assert.equal(lock.upstream, 'Colorado-Startups/assistwen');
     assert.equal(lock.ref, 'main');
-    assert.equal(lock.version, '1.1.0');
+    assert.equal(lock.version, pkgJson.version);
     assert.match(lock.sha, /^[0-9a-f]{40}$/);
 
     const rules = JSON.parse(fs.readFileSync(path.join(vaultDir, 'rules.json'), 'utf8')) as {

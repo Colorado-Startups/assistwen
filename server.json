@@ -3,7 +3,7 @@
   "name": "io.github.Colorado-Startups/assistwen",
   "title": "Assistwen Executive Assistant",
   "description": "Assistwen (AI-powered Hero Agent): local-first Executive Assistant MCP for inbox, calendar, Drive.",
-  "version": "1.1.0",
+  "version": "2.0.1",
   "repository": {
     "url": "https://github.com/Colorado-Startups/assistwen",
     "source": "github"
@@ -33,7 +33,7 @@
     {
       "registryType": "npm",
       "identifier": "assistwen",
-      "version": "1.1.0",
+      "version": "2.0.1",
       "transport": {
         "type": "stdio"
       }

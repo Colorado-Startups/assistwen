@@ -4,7 +4,7 @@ description: Portable agentskills.io bundle for Assistwen across 13+ AI desktop 
 license: Apache-2.0
 metadata:
   author: Colorado Startups
-  version: "1.1.0"
+  version: "2.0.1"
   spec: https://agentskills.io/specification
   registryName: io.github.Colorado-Startups/assistwen
   endpoint: /mcp

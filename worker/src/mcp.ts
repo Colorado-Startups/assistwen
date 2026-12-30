@@ -759,7 +759,7 @@ function resolveRequestProtocol(
   return { ok: true, version: headerVersion || metaVersion || legacyFallbackVersion };
 }
 
-const SERVER_INFO = { name: 'assistwen-spire-mcp', version: '1.1.0' } as const;
+const SERVER_INFO = { name: 'assistwen-spire-mcp', version: '2.0.1' } as const;
 
 async function dispatchSingle(
   sql: Sql,

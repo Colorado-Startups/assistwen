@@ -47,7 +47,7 @@ jobs:
             });
             if (!pkgRes.ok) throw new Error(`package.json lookup failed: ${pkgRes.status}`);
             const pkgData = await pkgRes.json();
-            const nextVersion = String(pkgData.version || lock.version || '1.1.0').trim();
+            const nextVersion = String(pkgData.version || lock.version || '2.0.1').trim();
 
             const changed = nextSha !== lock.sha || nextVersion !== lock.version;
             const outFile = process.env.GITHUB_OUTPUT;
