@@ -39,12 +39,12 @@
   "dependencies": {
     "@colorado-startups/character-kit": "^1.9.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "imapflow": "2.12.2",
-    "mailparser": "3.15.0",
+    "imapflow": "2.15.0",
+    "mailparser": "3.15.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "typescript": "^7.0.2"
   }
 }
