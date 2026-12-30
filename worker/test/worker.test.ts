@@ -2920,3 +2920,162 @@ test('/link/sync, /link/publish, and /link/decide return HTTP 400 on malformed J
     { id: 'ap-ok', digest_sha256: validDigest, state: 'pending' },
   );
 });
+
+test('GET /api/calendar separates display cap from complete scheduling-window busy query with ongoing, upcoming, and offset events (#83)', async (t) => {
+  const fixedNowMs = Date.parse('2026-12-30T16:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs });
+  t.after(() => t.mock.timers.reset());
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(fixedNowMs / 1000));
+
+  const historicalEvents = Array.from({ length: 25 }, (_, i) => {
+    const day = String(i + 1).padStart(2, '0');
+    return {
+      eventUid: `ev-old-${day}`,
+      provider: 'google',
+      title: `Old Event ${day}`,
+      startAt: `2026-01-${day}T15:00:00Z`,
+      endAt: `2026-01-${day}T15:30:00Z`,
+    };
+  });
+  const ongoingEvent = {
+    eventUid: 'ev-ongoing',
+    provider: 'google',
+    title: 'Ongoing Multi-Day Event',
+    startAt: '2026-12-27T12:00:00Z',
+    endAt: '2026-12-30T16:10:00Z',
+  };
+  const upcomingUtcEvent = {
+    eventUid: 'ev-upcoming-utc',
+    provider: 'google',
+    title: 'Upcoming UTC Block',
+    startAt: '2026-12-30T18:00:00Z',
+    endAt: '2026-12-30T18:30:00Z',
+  };
+  const syncBody = JSON.stringify({
+    accountId: 'gcal',
+    address: 'owner@example.com',
+    provider: 'google',
+    events: [...historicalEvents, ongoingEvent, upcomingUtcEvent],
+  });
+  const syncRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: {
+        'x-assistwen-ts': ts,
+        'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, syncBody),
+      },
+      body: syncBody,
+    }),
+    env,
+  );
+  assert.equal(syncRes.status, 200);
+
+  // Legacy non-UTC offset row inserted directly to verify offset normalization inside scheduling window.
+  const offsetEvent = {
+    startAt: '2026-12-30T09:45:00-07:00',
+    endAt: '2026-12-30T10:15:00-07:00',
+  };
+  spire.sql.run(
+    `INSERT INTO calendar_events (account_id, provider, event_uid, title, start_at, end_at, tz, busy_status, attendees_json, updated_at)
+     VALUES ('gcal', 'google', 'ev-legacy-offset', 'Legacy Offset Meeting', ?, ?, 'America/Denver', 'busy', '[]', ?)`,
+    offsetEvent.startAt,
+    offsetEvent.endAt,
+    new Date(fixedNowMs).toISOString(),
+  );
+
+  const calRes = await worker.fetch(
+    new Request('https://spire.example.com/api/calendar', {
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(calRes.status, 200);
+  const calJson = (await calRes.json()) as {
+    events: Array<{ event_uid: string }>;
+    slots: Array<{ startAt: string; endAt: string }>;
+  };
+  assert.equal(calJson.events.length, 24);
+  assert.equal(calJson.slots.length, 3);
+
+  const bufferMs = 15 * 60_000;
+  const blocked = [ongoingEvent, offsetEvent, upcomingUtcEvent].map((ev) => ({
+    start: Date.parse(ev.startAt) - bufferMs,
+    end: Date.parse(ev.endAt) + bufferMs,
+  }));
+  for (const slot of calJson.slots) {
+    const s = Date.parse(slot.startAt);
+    const e = Date.parse(slot.endAt);
+    for (const b of blocked) {
+      assert.equal(s < b.end && b.start < e, false, `slot ${slot.startAt}-${slot.endAt} overlapped buffered busy window`);
+    }
+  }
+  assert.equal(calJson.slots[0]!.startAt, '2026-12-30T19:00:00.000Z');
+});
+
+test('GET /api/calendar respects trailing buffer from an event ending just before window start despite >24 historical rows (#83)', async (t) => {
+  const fixedNowMs = Date.parse('2026-12-30T16:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs });
+  t.after(() => t.mock.timers.reset());
+
+  const ctx = createMemoryDurableContext();
+  const spire = new AssistwenSpire(ctx);
+  const env = makeEnv(spire);
+  const ts = String(Math.floor(fixedNowMs / 1000));
+
+  const historicalEvents = Array.from({ length: 25 }, (_, i) => {
+    const day = String(i + 1).padStart(2, '0');
+    return {
+      eventUid: `ev-hist-${day}`,
+      provider: 'google',
+      title: `Historical ${day}`,
+      startAt: `2026-01-${day}T15:00:00Z`,
+      endAt: `2026-01-${day}T15:30:00Z`,
+    };
+  });
+  const syncBody = JSON.stringify({
+    accountId: 'gcal',
+    address: 'owner@example.com',
+    provider: 'google',
+    events: [
+      ...historicalEvents,
+      {
+        eventUid: 'ev-just-before',
+        provider: 'google',
+        title: 'Buffer Spillover Meeting',
+        startAt: '2026-12-30T15:25:00Z',
+        endAt: '2026-12-30T15:55:00Z',
+      },
+    ],
+  });
+  const syncRes = await worker.fetch(
+    new Request('https://spire.example.com/link/sync', {
+      method: 'POST',
+      headers: {
+        'x-assistwen-ts': ts,
+        'x-assistwen-sig': await signLinkPayload(env.LINK_HMAC_SECRET, ts, syncBody),
+      },
+      body: syncBody,
+    }),
+    env,
+  );
+  assert.equal(syncRes.status, 200);
+
+  const calRes = await worker.fetch(
+    new Request('https://spire.example.com/api/calendar', {
+      headers: { authorization: `Bearer ${env.MCP_BEARER_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(calRes.status, 200);
+  const calJson = (await calRes.json()) as {
+    events: Array<{ event_uid: string }>;
+    slots: Array<{ startAt: string; endAt: string }>;
+  };
+  assert.equal(calJson.events.length, 24);
+  assert.equal(calJson.slots.length, 3);
+  assert.equal(calJson.slots[0]!.startAt, '2026-12-30T16:30:00.000Z');
+});

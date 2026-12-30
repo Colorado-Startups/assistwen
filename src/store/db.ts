@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nodeSql } from './sql.ts';
 import type { Sql } from './sql.ts';
+import { SCHEMA_VERSION } from './schema-statements.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -28,10 +29,30 @@ export interface OpenedSql {
   close: () => void;
 }
 
+function readSchemaVersion(db: DB): string | null {
+  const hasMeta = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+    .get();
+  if (!hasMeta) return null;
+  const row = db
+    .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
+    .get() as { value?: unknown } | undefined;
+  return typeof row?.value === 'string' ? row.value : null;
+}
+
 export function openDb(path: string = DB_PATH): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec(readFileSync(join(HERE, 'schema.sql'), 'utf8'));
+  try {
+    // Per-connection setting; takes no write lock and resets to OFF on each new connection.
+    db.exec('PRAGMA foreign_keys = ON');
+    if (readSchemaVersion(db) !== SCHEMA_VERSION) {
+      db.exec(readFileSync(join(HERE, 'schema.sql'), 'utf8'));
+    }
+  } catch (err) {
+    db.close();
+    throw err;
+  }
   // Restrict on-disk correspondence index to owner read/write only.
   if (path !== ':memory:') {
     try { chmodSync(path, 0o600); } catch { /* best effort */ }
