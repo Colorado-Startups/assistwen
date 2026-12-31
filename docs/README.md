@@ -18,14 +18,14 @@ flowchart LR
 |---|---|
 | [Architecture](architecture.md) | Engine boundaries, portable SQLite/FTS5 seam, Cloudflare Edge Worker + `/mcp`, Workspace connectors, and 13+ AI Desktop client setup |
 | [Mirror Spire Game](mirror-spire.md) | 5-card intent hands, Balatro combos, 6 light ranks/charms, Wax Seal + 10s Recall, and accessibility controls |
-| [Release and Troubleshooting](release-and-troubleshooting.md) | Attributed evidence, release `v2.0.0` metadata defect `#66`, Board #14 work queue, implementation record, and troubleshooting |
+| [Release and Troubleshooting](release-and-troubleshooting.md) | Attributed evidence, forward `2.0.1` alignment (`#66` and `#75` closed), Board #14 work queue, implementation record, and troubleshooting |
 
 ## Language and Packaging Status
 
 | Metric | Current State |
 |---|---|
 | **Codebase Stack** | `100% TypeScript` (strict `ES2023`, Node 24+ native `.ts` + compiled `dist/` bins and `game/public/*.js`), HTML and CSS |
-| **OSS Distribution** | GitHub release [`v2.0.0`](https://github.com/Colorado-Startups/assistwen/releases/tag/v2.0.0) exists (`Apache-2.0`, Linux and macOS CLIs: `assistwen-mcp`, `assistwen-setup`, `assistwen-sync`); manifests still report `1.1.0` pending [#66](https://github.com/Colorado-Startups/assistwen/issues/66) and npm returned `E404` on 2026-12-16 |
+| **OSS Distribution** | GitHub release [`v2.0.0`](https://github.com/Colorado-Startups/assistwen/releases/tag/v2.0.0) exists (`Apache-2.0`, Linux and macOS CLIs: `assistwen-mcp`, `assistwen-setup`, `assistwen-sync`); manifests aligned forward to `2.0.1` via [PR #136](https://github.com/Colorado-Startups/assistwen/pull/136) (closing [#66](https://github.com/Colorado-Startups/assistwen/issues/66) and [#75](https://github.com/Colorado-Startups/assistwen/issues/75), `v2.0.0` tag untouched); npm returned `E404` on 2026-12-16 and publication awaits owner authorization (Board #14 Order 3) |
 | **MCP Registry Identity** | Root `server.json` (`2025-12-11` schema, `mcpName: io.github.Colorado-Startups/assistwen`, `npm` + Streamable HTTP) |
 | **AI Policy** | OpenAI (`ChatGPT`/`Codex`) and xAI (`Grok Build`) supported via TOML; China-hosted model/endpoint ban enforced |
 
@@ -33,11 +33,11 @@ flowchart LR
 
 | Surface | State | Verification |
 |---|---|---|
-| **Mirror Spire v2 HUD** | Implemented; historical startup JS `13,755 B` (`< 15,360 B`) | [QA #43](https://github.com/Colorado-Startups/assistwen/issues/43) records Accessibility `100`, SEO `100`, Agentic Browsing `100`, Best Practices `96/100`. Current measurements require rerun |
+| **Mirror Spire v2 HUD** | Implemented; current startup JS `13,790 B` (`<= 13,800 B` v2 target, `< 15,360 B` ceiling; [PR #134](https://github.com/Colorado-Startups/assistwen/pull/134), desktop/mobile Chrome DevTools verified) | Historical [QA #43](https://github.com/Colorado-Startups/assistwen/issues/43) records `13,755 B`, Accessibility `100`, SEO `100`, Agentic Browsing `100`, Best Practices `96/100`. Full rerun tracked on Board #14 Order 10 |
 | **13+ AI Desktop Surfaces** | Implemented (`tools/connect-ai.ts`, `server.json`, `plugin/SKILL.md`) | OAuth 2.1 `/authorize` 302 + DCR + symmetric `assistwen:read` / `assistwen:propose` + fail-closed owner guard |
 | **Edge-Native Sync & Storage** | Implemented (`worker/src/{do,index}.ts`, `15m` Cron) | Google + M365 sync, RAM-only Apple `--mode cloudflare-only` (`0 B` local SQLite DB), `16 KB` cap, `90d` compaction |
 | **Buyer GitHub Vault** | Implemented (`templates/buyer-vault/`, `assistwen-setup`) | Automated upstream lock PRs (`bump.yml`), `STYLE.md` + `initiatives.md` persona config |
-| **Character Kit Wave H** | Implemented (`#63` + `#64`, `d7afac8`, `^1.1.7` / kit `v1.1.8`) | Imports `@colorado-startups/character-kit/worker` + `/pack`; `1` shared MCP version set (`2026-07-28`), `1` cron |
+| **Character Kit** | Upgraded to `^1.9.0` ([PR #127](https://github.com/Colorado-Startups/assistwen/pull/127) + [PR #131](https://github.com/Colorado-Startups/assistwen/pull/131), Board #14 Order 1 `Done`) | Imports `@colorado-startups/character-kit/worker` (`createAuthGate`, `escapeHtml`, `jsonResponse`) + `/pack`; `1` shared MCP version set (`2026-07-28`), `1` cron |
 
 ## Governance & Quick Links
 
@@ -45,4 +45,5 @@ flowchart LR
 |---|---|
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Bounded Bug Issues** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
+| **GitHub Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) (synced with `docs/`) |
 | **Repository Root** | [`README.md`](../README.md) |

@@ -10,7 +10,7 @@ flowchart LR
     C["src/calendar/ & src/attachments/ (iWork Scrolls)"]
     G["src/game/ (Mirror Spire v2)"]
     W["worker/ ($0 DO + 15m Cron + /mcp)"]
-    H["game/public/ (Sunlit HUD 13,706 B)"]
+    H["game/public/ (Sunlit HUD 13,790 B)"]
   end
   subgraph STORE["Store Companion (Tauri 2)"]
     T["Mac + Windows Desktop App"]
@@ -21,10 +21,10 @@ flowchart LR
 
 | Layer | Design Rule | Verified By |
 |---|---|---|
-| **Portable SQL** | Single Schema v3 `Sql` seam (`contacts`, `persona_profile`, `messages` FTS5) runs on `node:sqlite` or Durable Object SQLite | `test/store.test.ts` |
+| **Portable SQL** | Single Schema v3 `Sql` seam (`contacts`, `persona_profile`, `messages` FTS5) runs on `node:sqlite` or Durable Object SQLite; read-only `meta.schema_version` open check with per-connection `PRAGMA foreign_keys = ON` and `0o600` preservation ([PR #130](https://github.com/Colorado-Startups/assistwen/pull/130), `#69`) | `test/store.test.ts` |
 | **Plain-Text & Size Bounds** | SQLite omits HTML bodies and raw attachment bytes (`16 KB` body cap, `90d` `UPDATE` compaction) | `test/privacy.test.ts` |
 | **Zero Silent Deletes** | Append-only audit log; zero `DELETE FROM messages` paths | `test/privacy.test.ts` |
-| **Owner-Only Settings** | OAuth `ast_` tokens stay read+propose; `POST /api/{persona,contacts,sync-now,jokers,rest-day}` require static owner `MCP_BEARER_TOKEN` | `worker/test/worker.test.ts` |
+| **Owner-Only Settings** | OAuth `ast_` tokens stay read+propose; `POST /api/{persona,contacts,sync-now,jokers,rest-day}` accept static owner `MCP_BEARER_TOKEN` or DO-backed `HttpOnly; SameSite=Strict; Secure` cookie session + `x-assistwen-csrf` via `GET/POST/DELETE /api/session` (isolated from `/mcp`, fail-closed Hosted HUD; [PR #134](https://github.com/Colorado-Startups/assistwen/pull/134), `#86`) | `worker/test/worker.test.ts` |
 
 ## Cloudflare Edge and Remote MCP
 
@@ -39,7 +39,7 @@ flowchart LR
 |---|---|---|
 | **Worker + SQLite DO** | 1 Worker + `new_sqlite_classes: ["AssistwenSpire"]` | `$0` no-card, native FTS5, compatible with `workers-scripts.admin` PKCE alone |
 | **WebSocket Hibernation** | `ctx.acceptWebSocket` + auto `ping`/`pong` | Zero compute duration charge while waiting for Wax Seal approvals |
-| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match. OAuth 2.1 DCR 32-client cap returns HTTP `429` (`too_many_requests`, PR `#102`) instead of evicting active clients; read-only `suggest_calendar_slots` is split from explicit `propose_calendar_slots` (PR `#100`). Recipient checks use exact normalized JSON-array equality (`#108`), `limit`/`durationMinutes` use `clampFiniteInt` (`#109`), and `/link/{sync,publish,decide}` validate JSON objects while `/link/publish` validates approval fields and 64-hex `digestSha256` (PR `#124`, closing `#108`-`#110`) |
+| **Remote `/mcp`** | Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 | Exposes read + propose tools only; write execution waits for `/link` digest match. OAuth 2.1 DCR 32-client cap returns HTTP `429` (`too_many_requests`, PR `#102`) instead of evicting active clients; read-only `suggest_calendar_slots` is split from explicit `propose_calendar_slots` (PR `#100`). Recipient checks use exact normalized JSON-array equality (`#108`), `limit`/`durationMinutes` use `clampFiniteInt` (`#109`), and `/link/{sync,publish,decide}` validate JSON objects while `/link/publish` validates approval fields and 64-hex `digestSha256` (PR `#124`, closing `#108`-`#110`). `/link/configure` validates and commits atomically in one transaction (`#80`), sync checkpoints enforce monotonic `configVersion` (`#81`), and `accessTokenCache` is keyed by provider, clientId, and tokenUrl (`#113`, [PR #133](https://github.com/Colorado-Startups/assistwen/pull/133)). Worker auth/HTML/JSON utilities use `@colorado-startups/character-kit` `^1.9.0` (`createAuthGate`, `escapeHtml`, `jsonResponse`; [PR #131](https://github.com/Colorado-Startups/assistwen/pull/131)) |
 | **No R2 / No D1 Needed** | Stored inside Durable Object SQLite | Avoids paid R2 activation and D1 401 permission barriers for buyers |
 
 ## Workspace Connectors
@@ -53,7 +53,7 @@ flowchart LR
 
 | Suite | Auth Method | Mail & Calendar | Attachments / Scrolls |
 |---|---|---|---|
-| **Google Workspace** | Portable PKCE `S256` (local-first / BYO Internal client avoids CASA fee) | Gmail REST + Calendar v3 `freeBusy` & events (see [#78](https://github.com/Colorado-Startups/assistwen/issues/78) for minimum `freeBusy` scope fix); paginated `listGmailHistory` with `BigInt` cursor monotonicity and profile-before-backfill recovery (PRs `#103`, `#104`) | Drive recent metadata compass + stream on Wax Seal |
+| **Google Workspace** | Portable PKCE `S256` (local-first / BYO Internal client avoids CASA fee) | Gmail REST + Calendar v3 `freeBusy` & events with minimum `calendar.freebusy` scope, HTTP 403 and per-calendar `errors` handling (`#78`), case-insensitive `cancelled` filtering (`#111`), and HTTP 404 skip in `listGmailRecentMessages` (`#112`, [PR #132](https://github.com/Colorado-Startups/assistwen/pull/132)); paginated `listGmailHistory` with `BigInt` cursor monotonicity and profile-before-backfill recovery (PRs `#103`, `#104`) | Drive recent metadata compass + stream on Wax Seal |
 | **Microsoft 365** | Portable PKCE `S256` (`Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.Read`) | Graph `/delta` incremental mail and paginated `calendarView` sync with `Prefer: outlook.timezone="UTC"` and truncation-safe cancellation guard (PR `#121`) | `<= 3 MB` inline; `> 3 MB` uses `createUploadSession` |
 | **Apple iCloud** | 2FA App-Specific Password in OS Keyring | IMAP (`imapflow`) + CalDAV (`caldav.icloud.com`) | OSS macOS `osascript` or Store `NSSharingService` / `.eml` |
 
