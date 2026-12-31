@@ -45,5 +45,5 @@ flowchart LR
 |---|---|
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Bounded Bug Issues** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
-| **GitHub Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) (synced with `docs/`) |
+| **GitHub Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) (live `hasWikiEnabled: true`, synced with `docs/`) |
 | **Repository Root** | [`README.md`](../README.md) |
