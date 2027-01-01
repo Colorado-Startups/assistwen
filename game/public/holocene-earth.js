@@ -2,18 +2,18 @@ export const DEFAULT_CALENDAR_SYSTEM = 'holocene';
 const MST_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
 export const HEC_MONTHS = Object.freeze([
-    { name: 'Dawn', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 0 },
-    { name: 'Rise', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 30 },
-    { name: 'Bright', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 60 },
-    { name: 'Zenith', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 90 },
-    { name: 'Blaze', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 120 },
-    { name: 'Amber', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 150 },
-    { name: 'Balance', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 180 },
-    { name: 'Ember', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 210 },
-    { name: 'Twilight', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 240 },
-    { name: 'Core', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 270 },
-    { name: 'Crystal', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 300 },
-    { name: 'Spark', quarter: 4, quarterName: 'Q4 Winter', baseDays: 29, arcDeg: 330 },
+    { name: 'Monena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 0 },
+    { name: 'Dimena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 30 },
+    { name: 'Trimena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 60 },
+    { name: 'Tetrena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 90 },
+    { name: 'Pentena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 120 },
+    { name: 'Hexena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 150 },
+    { name: 'Heptena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 180 },
+    { name: 'Octena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 210 },
+    { name: 'Ennena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 240 },
+    { name: 'Decena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 270 },
+    { name: 'Hendena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 300 },
+    { name: 'Dodena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 29, arcDeg: 330 },
 ]);
 const ROMAN_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const EQUINOX_TERMS = [
