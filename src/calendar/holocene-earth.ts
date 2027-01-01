@@ -75,7 +75,19 @@ const PHASE_META: ReadonlyArray<{ readonly kind: LunarPhaseKind; readonly glyph:
 ];
 
 function parseIsoDateMs(isoOrTimestamp: string): { readonly ms: number; readonly isoDate: string; readonly dt: Date } {
-  const isoDate = isoOrTimestamp.trim().slice(0, 10);
+  const raw = isoOrTimestamp.trim();
+  if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const parsed = Date.parse(raw);
+    if (!Number.isFinite(parsed)) throw new Error(`Invalid timestamp: ${isoOrTimestamp}`);
+    const mst = new Date(parsed - MST_OFFSET_MS);
+    const y = mst.getUTCFullYear();
+    const mo = mst.getUTCMonth();
+    const d = mst.getUTCDate();
+    const isoDate = `${y}-${String(mo + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const dt = new Date(Date.UTC(y, mo, d));
+    return { ms: dt.getTime(), isoDate, dt };
+  }
+  const isoDate = raw.slice(0, 10);
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m) throw new Error(`Invalid ISO date: ${isoOrTimestamp}`);
   const y = Number(m[1]);

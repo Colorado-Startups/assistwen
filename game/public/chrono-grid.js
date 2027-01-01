@@ -1,4 +1,4 @@
-import { DEFAULT_CALENDAR_SYSTEM, formatDualDate } from './holocene-earth.js';
+import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, syncCalUi } from './holocene-earth.js';
 const DEFAULT_WORK_MINUTES = 480;
 const DEFAULT_BUFFER_MINUTES = 15;
 const CAP_WARNING_PCT = 70;
@@ -266,6 +266,7 @@ export function mountChronoGrid(container, data, callbacks) {
                 doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'holocene');
             }
             catch { }
+            syncCalUi();
             renderGrid();
         });
         const recBtn = makeEl(doc, 'button', 'btn-cal-rec', 'Roman Empire');
@@ -277,6 +278,7 @@ export function mountChronoGrid(container, data, callbacks) {
                 doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'roman');
             }
             catch { }
+            syncCalUi();
             renderGrid();
         });
         const dayBtn = makeEl(doc, 'button', 'btn-secondary', 'Day View');

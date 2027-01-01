@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Assistwen (open-source AI-powered Hero Agent): sunlit local-first executive assistant HUD for Inbox Zero, Chrono Calendar, VIP contacts, and Drive Scrolls.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="only light">
   <title>Assistwen | Mirror Spire v2 HUD</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -86,12 +87,12 @@
         <div class="pane-head">
           <h2>Chrono Calendar</h2>
           <div class="controls" id="calendarModeToggle" role="group" aria-label="Calendar system">
-            <button type="button" class="btn-cal-hec" id="calHecBtn" aria-pressed="true">Holocene Earth</button>
-            <button type="button" class="btn-cal-rec" id="calRecBtn" aria-pressed="false">Roman Empire</button>
+            <button type="button" class="btn-cal-hec" id="calHecBtn" data-act="cal-hec" aria-pressed="true">Holocene Earth</button>
+            <button type="button" class="btn-cal-rec" id="calRecBtn" data-act="cal-rec" aria-pressed="false">Roman Empire</button>
             <span class="pill" id="loadBadge">Load 0%</span>
           </div>
         </div>
-        <p class="sub" id="chronoDateReadout"></p>
+        <p class="sub" id="chronoDateReadout">Holocene Earth default (105W MST)</p>
         <div class="meter-track"><div class="meter-fill" id="loadBar"></div></div>
         <div class="chip-row" id="slotChips"></div>
       </section>

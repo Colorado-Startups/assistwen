@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Lazy-loaded Chrono-Grid arena: spatial day/week calendar, 15m external buffers,
 // Focus Charters, 70% meeting-load meter, and 1-click safe slot proposals.
-import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, type CalendarSystem } from './holocene-earth.js';
+import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, syncCalUi, type CalendarSystem } from './holocene-earth.js';
 
 export interface ChronoGridEvent {
   readonly id?: string;
@@ -407,6 +407,7 @@ export function mountChronoGrid(
     hecBtn.addEventListener('click', () => {
       activeCalendar = 'holocene';
       try { doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'holocene'); } catch { /* ignore */ }
+      syncCalUi();
       renderGrid();
     });
     const recBtn = makeEl(doc, 'button', 'btn-cal-rec', 'Roman Empire');
@@ -415,6 +416,7 @@ export function mountChronoGrid(
     recBtn.addEventListener('click', () => {
       activeCalendar = 'roman';
       try { doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'roman'); } catch { /* ignore */ }
+      syncCalUi();
       renderGrid();
     });
     const dayBtn = makeEl(doc, 'button', 'btn-secondary', 'Day View');

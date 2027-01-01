@@ -193,6 +193,14 @@ export async function swapJoker(S, host, index) {
     return true;
 }
 export function runAction(name, S, host) {
+    if (name === 'cal-hec' || name === 'cal-rec') {
+        try {
+            localStorage.setItem('assistwen_calendar_system', name === 'cal-hec' ? 'holocene' : 'roman');
+        }
+        catch { }
+        void import('./holocene-earth.js').then((h) => h.syncCalUi(host.remount));
+        return;
+    }
     const visible = visibleHandCards(S);
     const cur = visible[S.sel];
     if (name === 'seal' && cur) {

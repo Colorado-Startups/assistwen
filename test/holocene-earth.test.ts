@@ -47,6 +47,18 @@ test('Holocene Earth Calendar anchors equinoxes, solstices, and leap year 11728'
   assert.equal(leapEnd.dayInMonth, 30);
 });
 
+test('parseIsoDateMs shifts full UTC evening timestamps to 105W MST civil dates', () => {
+  const eve = toHoloceneEarth('2027-01-01T00:00:00Z');
+  assert.equal(eve.formattedFull, 'Still 1, Core 11, 11726');
+  assert.equal(eve.romanLabel, 'Dec 31, 2026');
+
+  const preEq = toHoloceneEarth('2026-03-20T03:00:00Z');
+  assert.equal(preEq.holoceneYear, 11725);
+  assert.equal(preEq.monthName, 'Spark');
+  assert.equal(preEq.dayInMonth, 29);
+  assert.equal(preEq.romanLabel, 'Mar 19, 2026');
+});
+
 test('suggestThreeSlots includes both holoceneDate and romanDate metadata', () => {
   const slots = suggestThreeSlots([], '2026-12-31T15:00:00Z', '2026-12-31T20:00:00Z', 30, DEFAULT_FOCUS_CHARTER);
   assert.ok(slots.length > 0);

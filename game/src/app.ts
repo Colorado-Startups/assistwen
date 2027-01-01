@@ -79,7 +79,6 @@ function render(): void {
   txt('loadBadge', `Load ${ld.pct}%`); lb.className = ld.overCap ? 'pill warn' : 'pill';
   lbr.style.width = `${ld.pct}%`; lbr.className = ld.overCap ? 'meter-fill over' : 'meter-fill';
   $('slotChips')!.replaceChildren(...S.slots.slice(0, 3).map((s) => btn('btn-secondary', formatSlotLabel(s.startAt, s.endAt), () => void mod().then((m) => m.queueAction(S, host, 'calendar', `Schedule: ${formatSlotLabel(s.startAt, s.endAt)}`, `${cur?.subject ?? 'Meeting'} @ ${s.startAt}`, 'Time-Turner', 40, 2, 'chrono')))));
-  void import('./holocene-earth.js').then((h) => h.syncCalUi(rm));
   const ext = cur ? findExternalRecipients([cur.from_addr], S.ownerDomain) : [];
   $('leakBanner')!.classList.toggle('hidden', !ext.length);
   if (ext.length) txt('leakBanner', `External recipient domain detected: ${ext.join(', ')}`);
