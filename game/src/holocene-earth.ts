@@ -246,6 +246,11 @@ export function formatDualDate(
 let calBound = false;
 let activeSys: CalendarSystem = DEFAULT_CALENDAR_SYSTEM;
 
+export function localIsoToday(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 function applyCalDom(): void {
   if (typeof document === 'undefined') return;
   try {
@@ -258,9 +263,7 @@ function applyCalDom(): void {
   document.getElementById('calRecBtn')?.setAttribute('aria-pressed', String(activeSys === 'roman'));
   const out = document.getElementById('chronoDateReadout');
   if (out) {
-    const now = new Date();
-    const localIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const d = formatDualDate(localIso, activeSys);
+    const d = formatDualDate(localIsoToday(), activeSys);
     out.textContent = `${d.glyph ? `${d.glyph} ` : ''}${d.primary} (${d.secondary})`;
   }
 }

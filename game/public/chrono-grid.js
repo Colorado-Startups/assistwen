@@ -1,4 +1,4 @@
-import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, syncCalUi } from './holocene-earth.js';
+import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, localIsoToday, syncCalUi } from './holocene-earth.js';
 const DEFAULT_WORK_MINUTES = 480;
 const DEFAULT_BUFFER_MINUTES = 15;
 const CAP_WARNING_PCT = 70;
@@ -202,7 +202,7 @@ export function buildChronoGridModel(data) {
             daySet.add(fc.dayIso);
     }
     if (daySet.size === 0)
-        daySet.add(new Date().toISOString().slice(0, 10));
+        daySet.add(localIsoToday());
     const sortedDays = [...daySet].sort();
     const visibleDays = viewMode === 'day' ? sortedDays.slice(0, 1) : sortedDays;
     const days = visibleDays.map((dayKey) => {
