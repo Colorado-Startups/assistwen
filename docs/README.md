@@ -33,7 +33,7 @@ flowchart LR
 
 | Surface | State | Verification |
 |---|---|---|
-| **Mirror Spire v2 HUD** | Implemented; current startup JS `13,790 B` (`<= 13,800 B` v2 target, `< 15,360 B` ceiling; [PR #134](https://github.com/Colorado-Startups/assistwen/pull/134), desktop/mobile Chrome DevTools verified) | Historical [QA #43](https://github.com/Colorado-Startups/assistwen/issues/43) records `13,755 B`, Accessibility `100`, SEO `100`, Agentic Browsing `100`, Best Practices `96/100`. Full rerun tracked on Board #14 Order 10 |
+| **Mirror Spire v2 HUD** | Implemented; current startup JS `13,725 B` (`<= 13,800 B` v2 target, `< 15,360 B` ceiling; [PR #140](https://github.com/Colorado-Startups/assistwen/pull/140)). Chrono-Grid defaults to **Holocene Earth Calendar v2** (Pure Kepler Wave, global `UTC 0 deg`, smoothed Greek months `Monena` to `Dodena`, Meeus Ch. 49 lunar days) with opt-in Roman Empire `2027` toggle ([PR #138](https://github.com/Colorado-Startups/assistwen/pull/138), [PR #139](https://github.com/Colorado-Startups/assistwen/pull/139), [PR #140](https://github.com/Colorado-Startups/assistwen/pull/140); canonical spec in [`Colorado-Compute/holocene-earth-calendar`](https://github.com/Colorado-Compute/holocene-earth-calendar)) | Historical [QA #43](https://github.com/Colorado-Startups/assistwen/issues/43) records `13,755 B`, Accessibility `100`, SEO `100`, Agentic Browsing `100`, Best Practices `96/100`. Full rerun tracked on Board #14 Order 10 |
 | **13+ AI Desktop Surfaces** | Implemented (`tools/connect-ai.ts`, `server.json`, `plugin/SKILL.md`) | OAuth 2.1 `/authorize` 302 + DCR + symmetric `assistwen:read` / `assistwen:propose` + fail-closed owner guard |
 | **Edge-Native Sync & Storage** | Implemented (`worker/src/{do,index}.ts`, `15m` Cron) | Google + M365 sync, RAM-only Apple `--mode cloudflare-only` (`0 B` local SQLite DB), `16 KB` cap, `90d` compaction |
 | **Buyer GitHub Vault** | Implemented (`templates/buyer-vault/`, `assistwen-setup`) | Automated upstream lock PRs (`bump.yml`), `STYLE.md` + `initiatives.md` persona config |
@@ -46,4 +46,6 @@ flowchart LR
 | **Project Board** | [Board #14: Assistwen](https://github.com/orgs/Colorado-Startups/projects/14) |
 | **Bounded Bug Issues** | [Issues](https://github.com/Colorado-Startups/assistwen/issues) |
 | **GitHub Wiki** | [Wiki](https://github.com/Colorado-Startups/assistwen/wiki) (live `hasWikiEnabled: true`, synced with `docs/`) |
+| **Discussions** | [Announcements](https://github.com/Colorado-Startups/assistwen/discussions) |
+| **Holocene Earth Calendar** | [`Colorado-Compute/holocene-earth-calendar`](https://github.com/Colorado-Compute/holocene-earth-calendar) ([live site](https://colorado-compute.github.io/holocene-earth-calendar/)) |
 | **Repository Root** | [`README.md`](../README.md) |
