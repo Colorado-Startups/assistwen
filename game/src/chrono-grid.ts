@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Lazy-loaded Chrono-Grid arena: spatial day/week calendar, 15m external buffers,
 // Focus Charters, 70% meeting-load meter, and 1-click safe slot proposals.
-import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, syncCalUi, type CalendarSystem } from './holocene-earth.js';
+import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, localIsoToday, syncCalUi, type CalendarSystem } from './holocene-earth.js';
 
 export interface ChronoGridEvent {
   readonly id?: string;
@@ -318,7 +318,7 @@ export function buildChronoGridModel(data: ChronoGridData): ChronoGridModel {
   for (const fc of data.focusCharters) {
     if (fc.dayIso) daySet.add(fc.dayIso);
   }
-  if (daySet.size === 0) daySet.add(new Date().toISOString().slice(0, 10));
+  if (daySet.size === 0) daySet.add(localIsoToday());
 
   const sortedDays = [...daySet].sort();
   const visibleDays = viewMode === 'day' ? sortedDays.slice(0, 1) : sortedDays;

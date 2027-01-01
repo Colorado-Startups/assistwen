@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Browser-safe Holocene Earth Calendar (HEC) canonical converter.
-// Zero external dependencies; matches src/calendar/holocene-earth.ts.
+// Holocene Earth Calendar (HEC v2) browser-safe canonical converter.
+// Pure Kepler Wave (30,31,31 | 32,31,31 | 30,30,30 | 29,30,30; leap Monena 31),
+// global UTC (0 deg) anchor; local device midnight rollover in applyCalDom.
 
 export type CalendarSystem = 'holocene' | 'roman';
 export type LunarPhaseKind = 'New' | 'First' | 'Full' | 'Last';
@@ -29,7 +30,6 @@ export interface HoloceneEarthDate {
   readonly isCardinal: boolean;
 }
 
-const MST_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
 
 export const HEC_MONTHS: ReadonlyArray<{
@@ -39,18 +39,18 @@ export const HEC_MONTHS: ReadonlyArray<{
   readonly baseDays: number;
   readonly arcDeg: number;
 }> = Object.freeze([
-  { name: 'Monena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 0 },
-  { name: 'Dimena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 30 },
-  { name: 'Trimena', quarter: 1, quarterName: 'Q1 Spring', baseDays: 31, arcDeg: 60 },
-  { name: 'Tetrena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 90 },
-  { name: 'Pentena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 120 },
-  { name: 'Hexena', quarter: 2, quarterName: 'Q2 Summer', baseDays: 31, arcDeg: 150 },
-  { name: 'Heptena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 180 },
-  { name: 'Octena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 210 },
-  { name: 'Ennena', quarter: 3, quarterName: 'Q3 Autumn', baseDays: 30, arcDeg: 240 },
-  { name: 'Decena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 270 },
-  { name: 'Hendena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 30, arcDeg: 300 },
-  { name: 'Dodena', quarter: 4, quarterName: 'Q4 Winter', baseDays: 29, arcDeg: 330 },
+  { name: 'Monena', quarter: 1, quarterName: 'Q1 Northward', baseDays: 30, arcDeg: 0 },
+  { name: 'Dimena', quarter: 1, quarterName: 'Q1 Northward', baseDays: 31, arcDeg: 30 },
+  { name: 'Trimena', quarter: 1, quarterName: 'Q1 Northward', baseDays: 31, arcDeg: 60 },
+  { name: 'Tetrena', quarter: 2, quarterName: 'Q2 North', baseDays: 32, arcDeg: 90 },
+  { name: 'Pentena', quarter: 2, quarterName: 'Q2 North', baseDays: 31, arcDeg: 120 },
+  { name: 'Hexena', quarter: 2, quarterName: 'Q2 North', baseDays: 31, arcDeg: 150 },
+  { name: 'Heptena', quarter: 3, quarterName: 'Q3 Southward', baseDays: 30, arcDeg: 180 },
+  { name: 'Octena', quarter: 3, quarterName: 'Q3 Southward', baseDays: 30, arcDeg: 210 },
+  { name: 'Ennena', quarter: 3, quarterName: 'Q3 Southward', baseDays: 30, arcDeg: 240 },
+  { name: 'Decena', quarter: 4, quarterName: 'Q4 South', baseDays: 29, arcDeg: 270 },
+  { name: 'Hendena', quarter: 4, quarterName: 'Q4 South', baseDays: 30, arcDeg: 300 },
+  { name: 'Dodena', quarter: 4, quarterName: 'Q4 South', baseDays: 30, arcDeg: 330 },
 ]);
 
 const ROMAN_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
@@ -78,10 +78,10 @@ function parseIsoDateMs(isoOrTimestamp: string): { readonly ms: number; readonly
   if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
     const parsed = Date.parse(raw);
     if (!Number.isFinite(parsed)) throw new Error(`Invalid timestamp: ${isoOrTimestamp}`);
-    const mst = new Date(parsed - MST_OFFSET_MS);
-    const y = mst.getUTCFullYear();
-    const mo = mst.getUTCMonth();
-    const d = mst.getUTCDate();
+    const utc = new Date(parsed);
+    const y = utc.getUTCFullYear();
+    const mo = utc.getUTCMonth();
+    const d = utc.getUTCDate();
     const isoDate = `${y}-${String(mo + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const dt = new Date(Date.UTC(y, mo, d));
     return { ms: dt.getTime(), isoDate, dt };
@@ -99,7 +99,7 @@ function parseIsoDateMs(isoOrTimestamp: string): { readonly ms: number; readonly
   return { ms: dt.getTime(), isoDate, dt };
 }
 
-function vernalEquinoxMstMidnight(gregYear: number): number {
+function northwardEquinoxUtcMidnight(gregYear: number): number {
   const y = (gregYear - 2000) / 1000;
   const jde0 = 2451623.80984 + 365242.37404 * y + 0.05169 * y * y - 0.00411 * y * y * y - 0.00057 * y * y * y * y;
   const T = (jde0 - 2451545.0) / 36525.0;
@@ -109,10 +109,10 @@ function vernalEquinoxMstMidnight(gregYear: number): number {
   for (const [A, B, C] of EQUINOX_TERMS) S += A * Math.cos(((B + C * T) * Math.PI) / 180);
   const jdUtc = jde0 + (0.00001 * S) / dL - 69 / 86400;
   const utcMs = (jdUtc - 2440587.5) * DAY_MS;
-  return Math.floor((utcMs - MST_OFFSET_MS) / DAY_MS) * DAY_MS;
+  return Math.floor(utcMs / DAY_MS) * DAY_MS;
 }
 
-function lunarPhaseMstDayMs(k: number): number {
+function lunarPhaseUtcDayMs(k: number): number {
   const T = k / 1236.85;
   const T2 = T * T;
   const T3 = T2 * T;
@@ -150,30 +150,30 @@ function lunarPhaseMstDayMs(k: number): number {
     corr += q === 1 ? W : -W;
   }
   const utcMs = (jde + corr - 69 / 86400 - 2440587.5) * DAY_MS;
-  return Math.floor((utcMs - MST_OFFSET_MS) / DAY_MS) * DAY_MS;
+  return Math.floor(utcMs / DAY_MS) * DAY_MS;
 }
 
-/** Converts any ISO date or timestamp (YYYY-MM-DD...) to the Holocene Earth Calendar. */
+/** Converts any ISO date or timestamp (YYYY-MM-DD...) to the Holocene Earth Calendar v2 (Global UTC). */
 export function toHoloceneEarth(isoOrTimestamp: string): HoloceneEarthDate {
   const { ms: targetMs, isoDate, dt } = parseIsoDateMs(isoOrTimestamp);
   const gYear = dt.getUTCFullYear();
   let eqYear = gYear;
-  let eqStart = vernalEquinoxMstMidnight(eqYear);
+  let eqStart = northwardEquinoxUtcMidnight(eqYear);
   if (targetMs < eqStart) {
     eqYear = gYear - 1;
-    eqStart = vernalEquinoxMstMidnight(eqYear);
+    eqStart = northwardEquinoxUtcMidnight(eqYear);
   }
-  const nextEqStart = vernalEquinoxMstMidnight(eqYear + 1);
+  const nextEqStart = northwardEquinoxUtcMidnight(eqYear + 1);
   const yearLength = Math.round((nextEqStart - eqStart) / DAY_MS);
   const doy = Math.round((targetMs - eqStart) / DAY_MS) + 1;
   const holoceneYear = eqYear + 9700;
 
   let rem = doy;
   let mIdx = 0;
-  let mLen = 31;
+  let mLen = 30;
   for (let i = 0; i < HEC_MONTHS.length; i += 1) {
     const entry = HEC_MONTHS[i]!;
-    const len = i === 11 ? (yearLength >= 366 ? 30 : 29) : entry.baseDays;
+    const len = i === 0 ? (yearLength >= 366 ? 31 : 30) : entry.baseDays;
     if (rem <= len) {
       mIdx = i;
       mLen = len;
@@ -188,9 +188,9 @@ export function toHoloceneEarth(isoOrTimestamp: string): HoloceneEarthDate {
   const approxK = (targetMs / DAY_MS + 2440587.5 - 2451550.09766) / 29.530588861;
   const startStep = Math.floor(approxK * 4) - 2;
   let bestStep = startStep;
-  let bestMs = lunarPhaseMstDayMs(startStep / 4);
+  let bestMs = lunarPhaseUtcDayMs(startStep / 4);
   for (let step = startStep + 1; step <= startStep + 6; step += 1) {
-    const pMs = lunarPhaseMstDayMs(step / 4);
+    const pMs = lunarPhaseUtcDayMs(step / 4);
     if (pMs <= targetMs && pMs >= bestMs) {
       bestMs = pMs;
       bestStep = step;
@@ -246,6 +246,11 @@ export function formatDualDate(
 let calBound = false;
 let activeSys: CalendarSystem = DEFAULT_CALENDAR_SYSTEM;
 
+export function localIsoToday(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 function applyCalDom(): void {
   if (typeof document === 'undefined') return;
   try {
@@ -258,7 +263,7 @@ function applyCalDom(): void {
   document.getElementById('calRecBtn')?.setAttribute('aria-pressed', String(activeSys === 'roman'));
   const out = document.getElementById('chronoDateReadout');
   if (out) {
-    const d = formatDualDate(new Date().toISOString(), activeSys);
+    const d = formatDualDate(localIsoToday(), activeSys);
     out.textContent = `${d.glyph ? `${d.glyph} ` : ''}${d.primary} (${d.secondary})`;
   }
 }
