@@ -426,15 +426,15 @@ test('chrono-grid.js keeps multi-day schedule green below 70%/day, isolates Day 
   const protectBtnAfter = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Protect Focus')[0];
   assert.ok(protectBtnAfter);
 
-  // Switching to Day View renders only the active day's slots (2026-12-14 = Twilight 24, 11726, excluding 2026-12-15).
+  // Switching to Day View renders only the active day's slots (2026-12-14 = Ennena 24, 11726, excluding 2026-12-15).
   const dayViewBtn = findElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Day View')[0];
   assert.ok(dayViewBtn);
   dayViewBtn.click();
   const dayViewText = collectText(container);
   assert.match(dayViewText, /Holocene Earth Chrono-Grid/);
-  assert.match(dayViewText, /Twilight 24, 11726/);
+  assert.match(dayViewText, /Ennena 24, 11726/);
   assert.match(dayViewText, /Dec 14, 2026/);
-  assert.doesNotMatch(dayViewText, /Twilight 25, 11726/);
+  assert.doesNotMatch(dayViewText, /Ennena 25, 11726/);
   assert.doesNotMatch(dayViewText, /Dec 15, 2026/);
 
   // Toggling to Roman Empire flips heading to Dark Side compatibility view while preserving Holocene secondary.
@@ -444,7 +444,7 @@ test('chrono-grid.js keeps multi-day schedule green below 70%/day, isolates Day 
   const recText = collectText(container);
   assert.match(recText, /Roman Empire Chrono-Grid/);
   assert.match(recText, /Dec 14, 2026/);
-  assert.match(recText, /Twilight 24, 11726/);
+  assert.match(recText, /Ennena 24, 11726/);
 });
 
 test('contacts-hub.js keeps same input reference across keystrokes and ignores empty addr in counts', async () => {
