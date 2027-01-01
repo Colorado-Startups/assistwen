@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Chrono Calendar Engine: Focus Charters, 70% meeting-cap guardrails,
 // Inline 3-Chip conflict-free Slot Picker, and thread-to-event context inheritance.
+import { toHoloceneEarth } from './holocene-earth.ts';
 
 export interface CalendarBusyBlock {
   readonly startAt: string;
@@ -46,6 +47,8 @@ export interface SlotChip {
   readonly startAt: string;
   readonly endAt: string;
   readonly label: string;
+  readonly holoceneDate?: string;
+  readonly romanDate?: string;
   readonly tzLabel: string;
   readonly score: number;
 }
@@ -133,11 +136,14 @@ function buildSlotCandidate(
   const startIso = d.toISOString();
   const endIso = new Date(slotEnd).toISOString();
   const decay = Math.min(500, Math.round((cursor - startMs) / (60 * 60_000)));
+  const hec = toHoloceneEarth(startIso);
   return {
     id: `slot-${startIso}`,
     startAt: startIso,
     endAt: endIso,
     label: `${startIso.slice(0, 10)} ${startIso.slice(11, 16)} ${charter.tzLabel}`,
+    holoceneDate: hec.formattedFull,
+    romanDate: hec.romanLabel,
     tzLabel: charter.tzLabel,
     score: (hitsFocus ? 200 : 1000) - decay,
     hitsFocus,

@@ -1,3 +1,4 @@
+import { DEFAULT_CALENDAR_SYSTEM, formatDualDate, syncCalUi } from './holocene-earth.js';
 const DEFAULT_WORK_MINUTES = 480;
 const DEFAULT_BUFFER_MINUTES = 15;
 const CAP_WARNING_PCT = 70;
@@ -234,6 +235,13 @@ export function mountChronoGrid(container, data, callbacks) {
         return;
     const doc = container.ownerDocument ?? document;
     let activeView = data.viewMode ?? 'week';
+    let activeCalendar = DEFAULT_CALENDAR_SYSTEM;
+    try {
+        const saved = doc.defaultView?.localStorage?.getItem('assistwen_calendar_system');
+        if (saved === 'roman' || saved === 'holocene')
+            activeCalendar = saved;
+    }
+    catch { }
     const protectedOverrides = new Map();
     const effectiveCharters = () => data.focusCharters.map((ch) => {
         const override = protectedOverrides.get(ch.id);
@@ -242,13 +250,37 @@ export function mountChronoGrid(container, data, callbacks) {
     const renderGrid = () => {
         const charters = effectiveCharters();
         const model = buildChronoGridModel({ ...data, focusCharters: charters, viewMode: activeView });
-        const root = makeEl(doc, 'section', 'arena-chrono-grid');
+        const root = makeEl(doc, 'section', activeCalendar === 'holocene' ? 'arena-chrono-grid cal-light-side' : 'arena-chrono-grid cal-dark-side');
         const header = makeEl(doc, 'div', 'pane-head');
-        header.append(makeEl(doc, 'h2', '', 'Chrono-Grid Scheduler'));
+        header.append(makeEl(doc, 'h2', '', activeCalendar === 'holocene' ? 'Holocene Earth Chrono-Grid' : 'Roman Empire Chrono-Grid'));
         if (data.targetCard) {
             header.append(makeEl(doc, 'span', 'pill', `Target: ${data.targetCard.subject} (${data.targetCard.fromAddr})`));
         }
         const controls = makeEl(doc, 'div', 'controls');
+        const hecBtn = makeEl(doc, 'button', 'btn-cal-hec', 'Holocene Earth');
+        hecBtn.type = 'button';
+        hecBtn.setAttribute('aria-pressed', String(activeCalendar === 'holocene'));
+        hecBtn.addEventListener('click', () => {
+            activeCalendar = 'holocene';
+            try {
+                doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'holocene');
+            }
+            catch { }
+            syncCalUi();
+            renderGrid();
+        });
+        const recBtn = makeEl(doc, 'button', 'btn-cal-rec', 'Roman Empire');
+        recBtn.type = 'button';
+        recBtn.setAttribute('aria-pressed', String(activeCalendar === 'roman'));
+        recBtn.addEventListener('click', () => {
+            activeCalendar = 'roman';
+            try {
+                doc.defaultView?.localStorage?.setItem('assistwen_calendar_system', 'roman');
+            }
+            catch { }
+            syncCalUi();
+            renderGrid();
+        });
         const dayBtn = makeEl(doc, 'button', 'btn-secondary', 'Day View');
         dayBtn.type = 'button';
         dayBtn.setAttribute('aria-pressed', String(activeView === 'day'));
@@ -263,7 +295,7 @@ export function mountChronoGrid(container, data, callbacks) {
             activeView = 'week';
             renderGrid();
         });
-        controls.append(dayBtn, weekBtn);
+        controls.append(hecBtn, recBtn, dayBtn, weekBtn);
         header.append(controls);
         root.append(header);
         const loadBox = makeEl(doc, 'div', 'panel-box');
@@ -312,7 +344,9 @@ export function mountChronoGrid(container, data, callbacks) {
         for (const day of model.days) {
             const col = makeEl(doc, 'div', 'panel-box');
             const dayHead = makeEl(doc, 'div', 'pane-head');
-            dayHead.append(makeEl(doc, 'h3', '', day.dayKey));
+            const dualDay = formatDualDate(day.dayKey, activeCalendar);
+            dayHead.append(makeEl(doc, 'h3', '', `${dualDay.glyph ? `${dualDay.glyph} ` : ''}${dualDay.primary}`));
+            dayHead.append(makeEl(doc, 'span', 'sub', dualDay.secondary));
             dayHead.append(makeEl(doc, 'span', day.load.overCap ? 'pill warn' : 'pill shield', `${day.load.pct}% load`));
             col.append(dayHead);
             for (const fc of day.focusCharters) {
@@ -354,8 +388,9 @@ export function mountChronoGrid(container, data, callbacks) {
                         : item.conflictsWithBuffer
                             ? 'Touches 15m external buffer'
                             : 'Overlaps busy meeting';
+                const slotDual = formatDualDate(item.dayKey, activeCalendar);
                 row.append(makeEl(doc, 'strong', '', item.label));
-                row.append(makeEl(doc, 'div', 'sub', `${item.dayKey} | ${status}`));
+                row.append(makeEl(doc, 'div', 'sub', `${slotDual.primary} (${slotDual.secondary}) | ${status}`));
                 const btn = makeEl(doc, 'button', item.safe ? 'btn-primary' : 'btn-warn', item.safe ? 'Propose Safe Slot' : 'Slot Blocked');
                 btn.type = 'button';
                 if (item.safe) {
