@@ -9,7 +9,7 @@ const S = {
     queue: [], sel: 0, clears: 0, chain: 0, combo: null, tab: 'hand',
     senderFilter: null, demoMode: false, authMode: 'unauthenticated', csrfToken: null, apiError: null, recall: null, timer: null,
 };
-const $ = (id) => document.getElementById(id);
+const D = document, $ = (id) => D.getElementById(id);
 const txt = (id, v) => { const n = $(id); if (n)
     n.textContent = v; };
 const el = (t, c, s) => { const n = document.createElement(t); if (c)
@@ -52,7 +52,7 @@ const rm = () => { if (S.tab !== 'hand')
 const host = { post, setTab, render, remount: rm, reload: bootstrap };
 function setTab(t) {
     S.tab = t;
-    document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset['tab'] === t)));
+    D.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset['tab'] === t)));
     $('handArena')?.classList.toggle('hidden', t !== 'hand');
     $('arenaMount')?.classList.toggle('hidden', t === 'hand');
     ck = kOf(vis()[S.sel]);
@@ -70,13 +70,13 @@ function render() {
             rm();
     }
     for (const [id, x] of [
-        ['rankBadge', rank], ['xpValue', String(S.spire.clarity_xp || 0)], ['streakValue', `${S.spire.streak_days || 0}d`],
+        ['rankBadge', rank], ['xpValue', `${S.spire.clarity_xp || 0}`], ['streakValue', `${S.spire.streak_days || 0}d`],
         ['handValue', `${Math.min(5, S.clears)}/5`], ['purityValue', `${S.deckPurityPct}%`], ['attunementValue', `${S.persona.styleAttunementPct}%`],
         ['shieldBadge', S.spire.accuracy_shield > 0 ? `Dawn Shield ${S.spire.accuracy_shield}` : 'Shield Spent'],
         ['stormLabel', v.length ? `${v.length} cards active` : 'Inbox Zero Cleared'],
         ['detailSubject', cur ? cur.subject : 'Inbox Zero Achieved'],
-        ['detailMeta', cur ? `From ${cur.from_addr} | Thread ${cur.thread_key}` : 'Press Quiet Spire or wait for new incoming mail.'],
-        ['detailBody', cur ? (cur.body_text || 'Headers synced. Open in desktop app for full text.') : ''],
+        ['detailMeta', cur ? `From ${cur.from_addr} | Thread ${cur.thread_key}` : 'Press Quiet Spire or wait for new mail.'],
+        ['detailBody', cur ? (cur.body_text || 'Headers synced. Open app for full text.') : ''],
     ])
         txt(id, x);
     const u = $('sessionBtn');
@@ -112,6 +112,7 @@ function render() {
     lbr.style.width = `${ld.pct}%`;
     lbr.className = ld.overCap ? 'meter-fill over' : 'meter-fill';
     $('slotChips').replaceChildren(...S.slots.slice(0, 3).map((s) => btn('btn-secondary', formatSlotLabel(s.startAt, s.endAt), () => void mod().then((m) => m.queueAction(S, host, 'calendar', `Schedule: ${formatSlotLabel(s.startAt, s.endAt)}`, `${cur?.subject ?? 'Meeting'} @ ${s.startAt}`, 'Time-Turner', 40, 2, 'chrono')))));
+    void import('./holocene-earth.js').then((h) => h.syncCalUi(rm));
     const ext = cur ? findExternalRecipients([cur.from_addr], S.ownerDomain) : [];
     $('leakBanner').classList.toggle('hidden', !ext.length);
     if (ext.length)
@@ -121,13 +122,13 @@ function render() {
     $('recallBar').classList.toggle('hidden', !S.recall);
     if (S.recall)
         txt('recallText', `Recall window: ${S.recall.left}s (${S.recall.label})`);
-    void import('./spire-canvas.js').then((m) => m.drawSpire($('spireCanvas'), { xp: S.spire.clarity_xp, clears: S.clears, rank, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, reducedMotion: document.body.dataset['reducedMotion'] === 'true' }));
+    void import('./spire-canvas.js').then((m) => m.drawSpire($('spireCanvas'), { xp: S.spire.clarity_xp, clears: S.clears, rank, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, reducedMotion: D.body.dataset['reducedMotion'] === 'true' }));
 }
 const act = (name) => void mod().then((m) => m.runAction(name, S, host));
 const oq = () => void mod().then((m) => m.openQuietSpire({ rank: S.spire.rank_key || 'Dawnlight', xp: S.spire.clarity_xp, clears: S.clears, purityPct: S.deckPurityPct, attunementPct: S.persona.styleAttunementPct, jokers: S.jokers, queue: S.queue }));
 const op = (q = '') => void mod().then((m) => m.openPalette({ act, setTab, undo: () => $('recallUndoBtn')?.click(), quiet: oq }, q));
 for (const [id, k] of [['toggleMotionBtn', 'reducedMotion'], ['toggleHudBtn', 'hideHud'], ['toggleContrastBtn', 'highContrast']])
-    $(id).onclick = () => { const n = document.body.dataset[k] !== 'true'; document.body.dataset[k] = String(n); $(id).setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion')
+    $(id).onclick = () => { const n = D.body.dataset[k] !== 'true'; D.body.dataset[k] = String(n); $(id).setAttribute('aria-pressed', String(n)); if (k === 'reducedMotion')
         render(); };
 $('quietSpireBtn').onclick = oq;
 $('sessionBtn').onclick = () => void mod().then((m) => (S.authMode === 'live' ? m.signOutOwnerSession(S, host) : m.openAuthDialog(S, host)));
@@ -137,9 +138,9 @@ $('paletteInput').oninput = (e) => op(e.target.value);
 $('recallUndoBtn').onclick = () => { if (!S.recall)
     return; if (S.timer)
     clearInterval(S.timer); const f = S.recall.undo; S.recall = null; f(); render(); };
-document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset['act']); });
-document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset['tab']); });
-document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+D.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset['act']); });
+D.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset['tab']); });
+D.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     op();
     return;

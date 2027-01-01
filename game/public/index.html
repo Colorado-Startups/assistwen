@@ -82,11 +82,16 @@
         <p class="body-preview" id="detailBody"></p>
       </div>
 
-      <section class="panel-box" aria-label="Chrono Calendar">
+      <section class="panel-box cal-light-side" id="chronoPanel" aria-label="Chrono Calendar">
         <div class="pane-head">
           <h2>Chrono Calendar</h2>
-          <span class="pill" id="loadBadge">Load 0%</span>
+          <div class="controls" id="calendarModeToggle" role="group" aria-label="Calendar system">
+            <button type="button" class="btn-cal-hec" id="calHecBtn" aria-pressed="true">Holocene Earth</button>
+            <button type="button" class="btn-cal-rec" id="calRecBtn" aria-pressed="false">Roman Empire</button>
+            <span class="pill" id="loadBadge">Load 0%</span>
+          </div>
         </div>
+        <p class="sub" id="chronoDateReadout"></p>
         <div class="meter-track"><div class="meter-fill" id="loadBar"></div></div>
         <div class="chip-row" id="slotChips"></div>
       </section>

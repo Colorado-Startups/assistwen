@@ -81,6 +81,37 @@ button.btn-secondary { border-color: var(--accent); color: var(--accent); }
 button.btn-warn { border-color: var(--amber); color: var(--crimson); }
 button[aria-pressed="true"] { background: var(--ink); color: #ffffff; }
 
+/* Brand Decision 157: Light Side (Holocene Earth) vs Dark Side (Roman Empire), color-scheme: only light */
+.cal-light-side {
+  background: #FAF3DD;
+  border-color: #D9A400;
+  color: #001970;
+}
+.cal-dark-side {
+  background: #FEEFEF;
+  border-color: #DE565D;
+  color: #001970;
+}
+.cal-dark-side h2, .cal-dark-side h3 { color: #C3002F; }
+button.btn-cal-hec, button.btn-cal-rec {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  background: #FFFFFF;
+  color: #001970;
+  border-color: #D8DEEA;
+}
+button.btn-cal-hec[aria-pressed="true"] {
+  background: #FFD100;
+  border-color: #001970;
+  color: #001970;
+}
+button.btn-cal-rec[aria-pressed="true"] {
+  background: #C3002F;
+  border-color: #C3002F;
+  color: #FFFFFF;
+}
+
 .spire-ribbon {
   display: flex;
   flex-wrap: wrap;
