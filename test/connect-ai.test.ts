@@ -140,7 +140,7 @@ test('connects all 23 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
       path.join(tmp, '.config', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json'),
     );
     const paths = new Set(ALLOWED_CLIENTS.map((c) => resolveClientPath(c, { homeDir: tmp, cwd: tmp, platform: 'linux' })));
-    assert.equal(paths.size, 20);
+    assert.equal(paths.size, 21);
 
     // Uniform validateMcpUrl acceptance across all 23 clients (e.g. parentheses in path, hyphenated workers.dev labels)
     for (const c of ALLOWED_CLIENTS) {
