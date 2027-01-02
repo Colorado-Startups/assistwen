@@ -317,6 +317,9 @@ export function mergeJsonConfig(existingText: string, client: string, mcpUrl: st
       ? { ...(rawSection as Record<string, unknown>) }
       : {};
   if (uninstall) {
+    if (!Object.hasOwn(section, 'assistwen')) {
+      return existingText;
+    }
     delete section['assistwen'];
   } else {
     section['assistwen'] = value;
@@ -487,12 +490,16 @@ export function uninstallClient(client: string, options: ClientOptions = {}): Un
           ? mergeCodexToml(existing, '', true)
           : mergeJsonConfig(existing, id, '', true);
     if (existing !== content) {
+      if (!changed) {
+        resultPath = filePath;
+        lastContent = content;
+      }
       changed = true;
-      resultPath = filePath;
-      lastContent = content;
       if (!options.dryRun) {
         const { backupPath } = atomicWriteSecretSafe(filePath, content);
-        lastBackup = backupPath;
+        if (lastBackup === undefined) {
+          lastBackup = backupPath;
+        }
       }
     } else if (lastContent === undefined) {
       lastContent = content;
