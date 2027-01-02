@@ -463,38 +463,52 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
 
 export function uninstallClient(client: string, options: ClientOptions = {}): UninstallResult {
   const id = normalizeClient(client);
-  let filePath = resolveClientPath(id, options);
-  if (id === 'kilo' && !options.configPath && !fs.existsSync(filePath)) {
-    const legacyKiloPath = path.join(path.dirname(filePath), 'kilo.json');
-    if (fs.existsSync(legacyKiloPath)) {
-      filePath = legacyKiloPath;
+  const primaryPath = resolveClientPath(id, options);
+  const fmt = SPEC_BY_ID.get(id)!.entry.configFormat;
+  const targets = [primaryPath];
+  if (id === 'kilo' && !options.configPath) {
+    const legacyKiloPath = path.join(path.dirname(primaryPath), 'kilo.json');
+    if (legacyKiloPath !== primaryPath && fs.existsSync(legacyKiloPath)) {
+      targets.push(legacyKiloPath);
     }
   }
-  if (!fs.existsSync(filePath)) {
-    return { ok: true, dryRun: Boolean(options.dryRun), client: id, path: filePath, changed: false };
+  let changed = false;
+  let resultPath = primaryPath;
+  let lastBackup: string | null | undefined;
+  let lastContent: string | undefined;
+  for (const filePath of targets) {
+    if (!fs.existsSync(filePath)) continue;
+    assertNoSymlink(filePath);
+    const existing = fs.readFileSync(filePath, 'utf8');
+    const content =
+      fmt === 'yaml'
+        ? mergeGooseYaml(existing, '', true)
+        : fmt === 'toml'
+          ? mergeCodexToml(existing, '', true)
+          : mergeJsonConfig(existing, id, '', true);
+    if (existing !== content) {
+      changed = true;
+      resultPath = filePath;
+      lastContent = content;
+      if (!options.dryRun) {
+        const { backupPath } = atomicWriteSecretSafe(filePath, content);
+        lastBackup = backupPath;
+      }
+    } else if (lastContent === undefined) {
+      lastContent = content;
+    }
   }
-  assertNoSymlink(filePath);
-  const existing = fs.readFileSync(filePath, 'utf8');
-  const fmt = SPEC_BY_ID.get(id)!.entry.configFormat;
-  const content =
-    fmt === 'yaml'
-      ? mergeGooseYaml(existing, '', true)
-      : fmt === 'toml'
-        ? mergeCodexToml(existing, '', true)
-        : mergeJsonConfig(existing, id, '', true);
-
   if (options.dryRun) {
-    return { ok: true, dryRun: true, client: id, path: filePath, changed: existing !== content, content };
+    return { ok: true, dryRun: true, client: id, path: resultPath, changed, ...(lastContent !== undefined ? { content: lastContent } : {}) };
   }
-  const { backupPath } = atomicWriteSecretSafe(filePath, content);
   return {
     ok: true,
     dryRun: false,
     client: id,
-    path: filePath,
-    changed: existing !== content,
-    backupPath,
-    content,
+    path: resultPath,
+    changed,
+    ...(lastBackup !== undefined ? { backupPath: lastBackup } : {}),
+    ...(lastContent !== undefined ? { content: lastContent } : {}),
   };
 }
 

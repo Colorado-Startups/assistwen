@@ -132,6 +132,18 @@ test('connects all 23 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
     assert.equal(resolveClientPath('claude', { homeDir: tmp, platform: 'linux' }), path.join(tmp, '.config', 'Claude', 'claude_desktop_config.json'));
     assert.equal(resolveClientPath('chatgpt', { homeDir: tmp }), path.join(tmp, '.codex', 'config.toml'));
     assert.equal(resolveClientPath('codex', { homeDir: tmp }), path.join(tmp, '.codex', 'config.toml'));
+    assert.equal(connectClient('codex-cli', url, { configPath: path.join(tmp, 'codex-cli.toml'), dryRun: true }).client, 'codex');
+    assert.equal(connectClient('codex-desktop', url, { configPath: path.join(tmp, 'codex-desktop.toml'), dryRun: true }).client, 'codex');
+    const kiloDir = path.join(tmp, '.config', 'kilo');
+    fs.mkdirSync(kiloDir, { recursive: true });
+    const kiloJsonc = path.join(kiloDir, 'kilo.jsonc');
+    const kiloJson = path.join(kiloDir, 'kilo.json');
+    fs.writeFileSync(kiloJsonc, JSON.stringify({ mcp: { assistwen: { type: 'remote', url } } }), 'utf8');
+    fs.writeFileSync(kiloJson, JSON.stringify({ mcp: { assistwen: { type: 'remote', url } } }), 'utf8');
+    const kiloRemoved = uninstallClient('kilo', { homeDir: tmp, platform: 'linux' });
+    assert.equal(kiloRemoved.changed, true);
+    assert.equal(JSON.parse(fs.readFileSync(kiloJsonc, 'utf8')).mcp.assistwen, undefined);
+    assert.equal(JSON.parse(fs.readFileSync(kiloJson, 'utf8')).mcp.assistwen, undefined);
     assert.equal(resolveClientPath('copilot', { homeDir: tmp, cwd: tmp }), path.join(tmp, '.vscode', 'mcp.json'));
     assert.equal(resolveClientPath('grok', { homeDir: tmp }), path.join(tmp, '.grok', 'config.toml'));
     assert.equal(resolveClientPath('lmstudio', { homeDir: tmp }), path.join(tmp, '.lmstudio', 'mcp.json'));
@@ -142,7 +154,7 @@ test('connects all 23 AI clients atomically with 0600 mode, .bak, JSONC, TOML, Y
     const paths = new Set(ALLOWED_CLIENTS.map((c) => resolveClientPath(c, { homeDir: tmp, cwd: tmp, platform: 'linux' })));
     assert.equal(paths.size, 21);
 
-    // Uniform validateMcpUrl acceptance across all 23 clients (e.g. parentheses in path, hyphenated workers.dev labels)
+    // Uniform validateMcpUrl acceptance across all 33 clients (e.g. parentheses in path, hyphenated workers.dev labels)
     for (const c of ALLOWED_CLIENTS) {
       assert.equal(connectClient(c, 'https://example.com/team(v2)', { dryRun: true }).mcpUrl, 'https://example.com/team(v2)/mcp');
       assert.equal(connectClient(c, 'https://assistwen-spire.myacct.workers.dev', { dryRun: true }).mcpUrl, 'https://assistwen-spire.myacct.workers.dev/mcp');
