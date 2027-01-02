@@ -61,6 +61,10 @@ function buildAliases(): Readonly<Record<string, AllowedClient>> {
   const openAiEntry = AI_CLIENTS.find((c) => c.id === 'openai');
   const primaryOpenAiAlias = openAiEntry?.aliases.find((a) => a !== 'codex') ?? openAiEntry?.aliases[0];
   if (primaryOpenAiAlias) out['openai'] = primaryOpenAiAlias;
+  const codexEntry = AI_CLIENTS.find((c) => c.id === 'codex');
+  if (codexEntry) {
+    for (const a of codexEntry.aliases) out[a] = codexEntry.id;
+  }
   const xAiEntry = AI_CLIENTS.find((c) => c.id === 'grok');
   if (xAiEntry) out['xai'] = xAiEntry.id;
   return out;
@@ -313,6 +317,9 @@ export function mergeJsonConfig(existingText: string, client: string, mcpUrl: st
       ? { ...(rawSection as Record<string, unknown>) }
       : {};
   if (uninstall) {
+    if (!Object.hasOwn(section, 'assistwen')) {
+      return existingText;
+    }
     delete section['assistwen'];
   } else {
     section['assistwen'] = value;
@@ -459,32 +466,56 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
 
 export function uninstallClient(client: string, options: ClientOptions = {}): UninstallResult {
   const id = normalizeClient(client);
-  const filePath = resolveClientPath(id, options);
-  if (!fs.existsSync(filePath)) {
-    return { ok: true, dryRun: Boolean(options.dryRun), client: id, path: filePath, changed: false };
-  }
-  assertNoSymlink(filePath);
-  const existing = fs.readFileSync(filePath, 'utf8');
+  const primaryPath = resolveClientPath(id, options);
   const fmt = SPEC_BY_ID.get(id)!.entry.configFormat;
-  const content =
-    fmt === 'yaml'
-      ? mergeGooseYaml(existing, '', true)
-      : fmt === 'toml'
-        ? mergeCodexToml(existing, '', true)
-        : mergeJsonConfig(existing, id, '', true);
-
-  if (options.dryRun) {
-    return { ok: true, dryRun: true, client: id, path: filePath, changed: existing !== content, content };
+  const targets = [primaryPath];
+  if (id === 'kilo' && !options.configPath) {
+    const legacyKiloPath = path.join(path.dirname(primaryPath), 'kilo.json');
+    if (legacyKiloPath !== primaryPath && fs.existsSync(legacyKiloPath)) {
+      targets.push(legacyKiloPath);
+    }
   }
-  const { backupPath } = atomicWriteSecretSafe(filePath, content);
+  let changed = false;
+  let resultPath = primaryPath;
+  let lastBackup: string | null | undefined;
+  let lastContent: string | undefined;
+  for (const filePath of targets) {
+    if (!fs.existsSync(filePath)) continue;
+    assertNoSymlink(filePath);
+    const existing = fs.readFileSync(filePath, 'utf8');
+    const content =
+      fmt === 'yaml'
+        ? mergeGooseYaml(existing, '', true)
+        : fmt === 'toml'
+          ? mergeCodexToml(existing, '', true)
+          : mergeJsonConfig(existing, id, '', true);
+    if (existing !== content) {
+      if (!changed) {
+        resultPath = filePath;
+        lastContent = content;
+      }
+      changed = true;
+      if (!options.dryRun) {
+        const { backupPath } = atomicWriteSecretSafe(filePath, content);
+        if (lastBackup === undefined) {
+          lastBackup = backupPath;
+        }
+      }
+    } else if (lastContent === undefined) {
+      lastContent = content;
+    }
+  }
+  if (options.dryRun) {
+    return { ok: true, dryRun: true, client: id, path: resultPath, changed, ...(lastContent !== undefined ? { content: lastContent } : {}) };
+  }
   return {
     ok: true,
     dryRun: false,
     client: id,
-    path: filePath,
-    changed: existing !== content,
-    backupPath,
-    content,
+    path: resultPath,
+    changed,
+    ...(lastBackup !== undefined ? { backupPath: lastBackup } : {}),
+    ...(lastContent !== undefined ? { content: lastContent } : {}),
   };
 }
 

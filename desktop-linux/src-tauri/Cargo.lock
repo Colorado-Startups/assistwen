@@ -489,7 +489,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "character-kit-core"
 version = "0.1.0"
-source = "git+https://github.com/Colorado-Startups/character-kit.git?tag=v1.9.0#a87230faa604184bcb4c0a699b21f5fb86c2e5d5"
+source = "git+https://github.com/Colorado-Startups/character-kit.git?tag=v1.10.2#f609453223cdbfd6c2b901c2639973d4aa606ba4"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -663,7 +663,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3886,7 +3886,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
