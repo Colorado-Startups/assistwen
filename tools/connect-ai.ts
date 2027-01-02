@@ -61,6 +61,10 @@ function buildAliases(): Readonly<Record<string, AllowedClient>> {
   const openAiEntry = AI_CLIENTS.find((c) => c.id === 'openai');
   const primaryOpenAiAlias = openAiEntry?.aliases.find((a) => a !== 'codex') ?? openAiEntry?.aliases[0];
   if (primaryOpenAiAlias) out['openai'] = primaryOpenAiAlias;
+  const codexEntry = AI_CLIENTS.find((c) => c.id === 'codex');
+  if (codexEntry) {
+    for (const a of codexEntry.aliases) out[a] = codexEntry.id;
+  }
   const xAiEntry = AI_CLIENTS.find((c) => c.id === 'grok');
   if (xAiEntry) out['xai'] = xAiEntry.id;
   return out;
@@ -459,7 +463,13 @@ export function connectClient(client: string, mcpUrl: string, options: ClientOpt
 
 export function uninstallClient(client: string, options: ClientOptions = {}): UninstallResult {
   const id = normalizeClient(client);
-  const filePath = resolveClientPath(id, options);
+  let filePath = resolveClientPath(id, options);
+  if (id === 'kilo' && !options.configPath && !fs.existsSync(filePath)) {
+    const legacyKiloPath = path.join(path.dirname(filePath), 'kilo.json');
+    if (fs.existsSync(legacyKiloPath)) {
+      filePath = legacyKiloPath;
+    }
+  }
   if (!fs.existsSync(filePath)) {
     return { ok: true, dryRun: Boolean(options.dryRun), client: id, path: filePath, changed: false };
   }
