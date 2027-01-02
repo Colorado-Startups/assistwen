@@ -17,7 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-character-kit-core = { git = "https://github.com/Colorado-Startups/character-kit.git", tag = "v1.9.0" }
+character-kit-core = { git = "https://github.com/Colorado-Startups/character-kit.git", tag = "v1.10.2" }
 keyring = "4.2.0"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "form"] }
 serde = { version = "1", features = ["derive"] }
